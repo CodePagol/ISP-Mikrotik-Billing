@@ -13,7 +13,9 @@ class ProfitSummaryController extends Controller
 {
     public function index()
     {
-        abortIfNoAccess(['Super Admin', 'Accountant'], ['view-profit-summary']);
+        if (! hasAccess(['Super Admin', 'Accountant'], ['view-profit-summary'])) {
+            abort(403, 'Unauthorized action.');
+        }
 
         $month = (int) request('month', now()->month);
         $year  = (int) request('year',  now()->year);
@@ -41,7 +43,8 @@ class ProfitSummaryController extends Controller
             ->groupBy('category')
             ->pluck('total', 'category');
 
-        $totalExpenses = $expensesByCategory->sum();
+        // Exclude reseller_payout from operating expenses since ResellerCommission already captures accrued commission cost
+        $totalExpenses = $expensesByCategory->except(['reseller_payout'])->sum();
 
         // ── Net Profit ────────────────────────────────────────────
         $netProfit = $totalRevenue - $resellerCommissions - $totalExpenses;
@@ -75,8 +78,9 @@ class ProfitSummaryController extends Controller
             ->pluck('total', 'month_year')
             ->toArray();
 
-        // 3. Expenses sum by Year-Month
+        // 3. Operating expenses sum by Year-Month (exclude reseller_payout already reflected in ResellerCommission)
         $expensesByMonth = IspExpense::whereBetween('expense_date', [$startDate, $endDate])
+            ->where('category', '!=', 'reseller_payout')
             ->selectRaw("DATE_FORMAT(expense_date, '%Y-%m') as month_year, SUM(amount) as total")
             ->groupBy('month_year')
             ->pluck('total', 'month_year')

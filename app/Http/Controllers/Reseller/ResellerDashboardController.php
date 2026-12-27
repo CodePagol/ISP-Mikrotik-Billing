@@ -12,7 +12,10 @@ class ResellerDashboardController extends Controller
 {
     public function index()
     {
-        $reseller = auth()->user()->reseller;
+        $reseller = auth()->user()?->reseller;
+        if (! $reseller) {
+            abort(403, 'Reseller profile not found.');
+        }
 
         // Stats queries
         $totalCustomers = CustomersInfo::where('reseller_id', $reseller->id)->count();

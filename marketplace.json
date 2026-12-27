@@ -32,6 +32,10 @@
         "repository": "https://github.com/CodePagol/ISP-Billing-olt-manager",
         "download_url": "https://github.com/CodePagol/ISP-Billing-olt-manager/archive/refs/tags/v1.0.0.zip",
         "is_free": false,
+        "price": "$300 (One-Time)",
+        "purchase_url": "https://codepagol.com/plugins/olt-manager",
+        "requires_credentials": true,
+        "license_download_endpoint": "https://codepagol.com/api/plugins/download",
         "tags": [
             "olt",
             "epon",

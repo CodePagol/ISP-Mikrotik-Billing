@@ -126,26 +126,31 @@ class Invoice extends Component
         $customer_id = decrypt($value);
         $this->customer_list = '';
         $this->customers = [];
-        $this->info_data = $this->resellerScope()
+        $customer = $this->resellerScope()
             ->where('customer_unique_id', $customer_id)
             ->with([
                 'customerAddress',
                 'billing',
                 'official',
                 'pppUser',
-                // 'collectionSummary' => function ($query) {
-                //     $query->whereMonth('collection_date', Carbon::now()->month)
-                //         ->whereYear('collection_date', Carbon::now()->year);
-                // }
             ])
             ->first();
+
+        if (! $customer || ! $customer->billing) {
+            $this->info_data = [];
+            flash()->error('Customer or billing record not found.');
+
+            return;
+        }
+
+        $this->info_data = $customer;
         $this->collectionSummary = CollectionSummary::where('customer_collection_unique_id', $customer_id)
             ->whereMonth('collection_date', Carbon::now()->month)
             ->whereYear('collection_date', Carbon::now()->year)
             ->get();
         $this->paid_amount = '';
         $this->total_amount = $this->info_data->billing->due_amount;
-        $this->due_amount = (int) $this->total_amount - (int) $this->paid_amount;
+        $this->due_amount = (float) $this->total_amount - (float) ($this->paid_amount ?: 0);
     }
 
     public function render()

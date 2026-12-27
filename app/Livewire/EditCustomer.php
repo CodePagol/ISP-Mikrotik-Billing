@@ -821,17 +821,32 @@ class EditCustomer extends Component
 
                     data_set($this->fields, $field, $value);
                     flash()->success(ucwords(str_replace('_', ' ', $attribute)).' updated successfully!');
-                } elseif ($relation == 'pppUser' && $attribute == 'username' || $attribute == 'password' || $attribute == 'service' || $attribute == 'profile' || $attribute == 'caller_id' || $attribute == 'comment' || $attribute == 'ppp_remote_ip' || $attribute == 'bandwidth' || $attribute == 'queue_name' || $attribute == 'router_name' || $attribute == 'interface' || $attribute == 'ip_address') {
-                    if ($attribute == 'username') {
-                        $attributeField = 'name';
-                    } elseif ($attribute == 'caller_id') {
-                        $attributeField = 'caller-id';
-                    } else {
-                        $attributeField = $attribute;
-                    }
+                } elseif ($relation == 'pppUser' && in_array($attribute, ['username', 'password', 'service', 'profile', 'caller_id', 'comment', 'ppp_remote_ip', 'bandwidth', 'queue_name', 'router_name', 'interface', 'ip_address'], true)) {
+                    $pppFieldMap = [
+                        'username' => 'name',
+                        'password' => 'password',
+                        'service' => 'service',
+                        'profile' => 'profile',
+                        'caller_id' => 'caller-id',
+                        'comment' => 'comment',
+                        'ppp_remote_ip' => 'remote-address',
+                    ];
 
                     try {
-                        app(MikrotikController::class)->updatePPPSecret($customer->pppUser->router_name, $customer->pppUser->username, $attributeField, $value);
+                        $mikrotikCtrl = app(MikrotikController::class);
+                        if (isset($pppFieldMap[$attribute]) && ($customer->pppUser->service ?? 'pppoe') !== 'static') {
+                            $mikrotikCtrl->updatePPPSecret($customer->pppUser->router_name, $customer->pppUser->username, $pppFieldMap[$attribute], $value);
+                        } elseif (($customer->pppUser->service ?? '') === 'static' && in_array($attribute, ['bandwidth', 'ip_address', 'comment'], true)) {
+                            $queueField = match ($attribute) {
+                                'bandwidth' => 'max-limit',
+                                'ip_address' => 'target',
+                                default => 'comment',
+                            };
+                            $mikrotikCtrl->singleWrite(
+                                $customer->pppUser->router_name,
+                                "/queue simple set {$queueField}=".$mikrotikCtrl->mtQuote($value).' [find name='.$mikrotikCtrl->mtQuote($customer->pppUser->username).']'
+                            );
+                        }
 
                         $relatedModel = $customer->$relation;
                         if ($relatedModel && $relatedModel->isFillable($attribute)) {
@@ -843,7 +858,7 @@ class EditCustomer extends Component
                             flash()->error('Field not found or not fillable on the related model.');
                         }
                     } catch (\Exception $e) {
-                        \Log::error('Failed to update PPP Secret '.$attributeField.' on router: '.$e->getMessage());
+                        \Log::error('Failed to update PPP Secret '.$attribute.' on router: '.$e->getMessage());
                         flash()->error('Failed to update on Mikrotik: '.$e->getMessage());
                     }
                 } elseif ($relation == 'official' && $attribute == 'status') {
@@ -865,9 +880,10 @@ class EditCustomer extends Component
                                 );
 
                                 try {
-                                    app(MikrotikController::class)->singleWrite(
+                                    $mtCtrl = app(MikrotikController::class);
+                                    $mtCtrl->singleWrite(
                                         $customer->pppUser->router_name,
-                                        '/ppp active remove [find name="'.$customer->pppUser->username.'"]'
+                                        '/ppp active remove [find name='.$mtCtrl->mtQuote($customer->pppUser->username).']'
                                     );
                                 } catch (\Exception $e) {
                                     \Log::debug('EditCustomer enable active session removal skipped: '.$e->getMessage());

@@ -117,11 +117,15 @@ Route::middleware([
     // billing domain
     Route::domain('billing.'.$baseDomain)->group(function () {
         Route::get('/system/db-backup/download/{filename}', function ($filename) {
-            if (str_contains($filename, '/') || str_contains($filename, '\\')) {
+            if (! hasAccess(['Super Admin'], ['site-setup', 'mikrotik-setup'])) {
+                abort(403, 'Unauthorized action.');
+            }
+            if (str_contains($filename, '/') || str_contains($filename, '\\') || str_contains($filename, '..')) {
                 abort(403, 'Invalid filename.');
             }
-            $path = base_path('backups/'.$filename);
-            if (file_exists($path)) {
+            $backupDir = realpath(base_path('backups'));
+            $path = $backupDir ? realpath($backupDir.DIRECTORY_SEPARATOR.$filename) : false;
+            if ($backupDir && $path && str_starts_with($path, $backupDir.DIRECTORY_SEPARATOR) && is_file($path)) {
                 return response()->download($path);
             }
             abort(404, 'Backup file not found.');
@@ -233,6 +237,9 @@ Route::middleware([
 
             // Package purchase requests
             Route::get('purchase-requests', ManagePurchaseRequests::class)->name('purchase-requests');
+
+            // Plugin Manager & Marketplace
+            Route::get('plugins', \App\Livewire\Admin\PluginManager::class)->name('plugins');
         });
 
         // Reseller Portal Routes
@@ -273,7 +280,10 @@ Route::domain('portal.'.$baseDomain)->group(function () {
     Route::any('/payment/{gateway}/fail', [PayBridgePaymentController::class, 'fail'])->name('payment.fail');
     Route::any('/payment/{gateway}/cancel', [PayBridgePaymentController::class, 'cancel'])->name('payment.cancel');
     Route::any('/payment/{gateway}/webhook', [PayBridgePaymentController::class, 'webhook'])->name('payment.webhook');
-    Route::post('/payment/mock/submit', [BkashPaymentController::class, 'mockSubmit'])->name('payment.mock.submit');
+    // Mock payment route restricted strictly to local testing environments with authenticated portal user
+    if (app()->environment('local', 'testing')) {
+        Route::middleware('auth:ppp')->post('/payment/mock/submit', [BkashPaymentController::class, 'mockSubmit'])->name('payment.mock.submit');
+    }
 
     // Public voucher redemption route
     Route::get('/recharge/voucher', [PortalVoucherController::class, 'showRechargeForm'])->name('portal.voucher.recharge');

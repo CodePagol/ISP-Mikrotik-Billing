@@ -64,7 +64,7 @@ return [
     |
     */
     'licenses' => [
-        // 'your-plugin-slug' => env('PLUGIN_LICENSE_YOUR_PLUGIN_SLUG'),
+        'olt-manager' => env('PLUGIN_LICENSE_OLT_MANAGER'),
     ],
 
     /*

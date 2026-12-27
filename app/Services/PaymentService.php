@@ -25,7 +25,16 @@ class PaymentService
     {
         DB::beginTransaction();
         try {
-            $billing = $customer->billing;
+            // Idempotency guard: prevent duplicate processing of the same transaction ID
+            if ($trxId !== '' && CollectionSummary::where('transaction_id', $trxId)->lockForUpdate()->exists()) {
+                DB::commit();
+
+                return true;
+            }
+
+            $billing = BillingInfo::where('customer_bill_unique_id', $customer->customer_unique_id)
+                ->lockForUpdate()
+                ->first();
             if (! $billing) {
                 throw new \Exception("Billing information not found for customer {$customer->customer_unique_id}");
             }
@@ -48,8 +57,8 @@ class PaymentService
                 $billing->refresh();
             }
 
-            $useProrated = $reseller ? (bool)$reseller->getSetting('use_prorated_validity', true) : true;
-            $allowPartialActivation = $reseller ? (bool)$reseller->getSetting('allow_partial_activation', false) : false;
+            $useProrated = $reseller ? (bool) $reseller->getSetting('use_prorated_validity', true) : true;
+            $allowPartialActivation = $reseller ? (bool) $reseller->getSetting('allow_partial_activation', false) : false;
 
             $isProratedApplied = false;
             $rent = (float) $billing->monthly_rent ?: 1.00;
@@ -72,7 +81,6 @@ class PaymentService
 
                 $expireDate = $baseDate->addDays($proratedDays)->format('Y-m-d');
                 $newDue = 0.00;
-                $advancePaid = 0.00;
                 $isProratedApplied = true;
             } else {
                 // Standard monthly billing calculations
@@ -80,36 +88,36 @@ class PaymentService
                 $advancePaid = max(0.00, $amount - $currentDue);
                 $expireDate = $billing->auto_disable_date;
 
+                $rawDisable = Carbon::parse($billing->auto_disable_date ?: today());
+                $now = now();
+                $alignedBase = $rawDisable->copy()->setDate($now->year, $now->month, min($rawDisable->day, $now->daysInMonth));
+
                 if ($newDue > 0) {
-                    $extra_month = floor($newDue / $rent);
+                    $extra_month = (int) floor($newDue / $rent);
                     if ($extra_month < $billing->auto_disable_month) {
-                        $expireDate = Carbon::parse($billing->auto_disable_date)
-                            ->month(now()->month)->year(now()->year)
-                            ->subMonths($extra_month)
+                        $expireDate = $alignedBase->copy()
+                            ->subMonthsNoOverflow($extra_month)
                             ->format('Y-m-d');
                     } else {
-                        $expireDate = Carbon::parse($billing->auto_disable_date)
-                            ->month(now()->month)->year(now()->year)
-                            ->subMonths($billing->auto_disable_month)
-                            ->addMonths(1)
+                        $expireDate = $alignedBase->copy()
+                            ->subMonthsNoOverflow((int) $billing->auto_disable_month)
+                            ->addMonthsNoOverflow(1)
                             ->format('Y-m-d');
                     }
                 } elseif ($advancePaid > 0) {
-                    $extra_month = 1 + floor($advancePaid / $rent);
-                    $expireDate = Carbon::parse($billing->auto_disable_date)
-                        ->month(now()->month)->year(now()->year)
-                        ->addMonths($extra_month)
+                    $extra_month = 1 + (int) floor($advancePaid / $rent);
+                    $expireDate = $alignedBase->copy()
+                        ->addMonthsNoOverflow($extra_month)
                         ->format('Y-m-d');
                 } else {
-                    $expireDate = Carbon::parse($billing->auto_disable_date)
-                        ->month(now()->month)->year(now()->year)
-                        ->addMonths(1)
+                    $expireDate = $alignedBase->copy()
+                        ->addMonthsNoOverflow(1)
                         ->format('Y-m-d');
                 }
             }
 
-            // Generate next sequential invoice number
-            $maxInvoice = CollectionSummary::max('invoice_no');
+            // Generate next sequential invoice number safely under row lock
+            $maxInvoice = CollectionSummary::lockForUpdate()->max('invoice_no');
             $invoiceNo = $maxInvoice ? ($maxInvoice + 1) : 100001;
 
             // 2. Create Collection Record
@@ -164,89 +172,88 @@ class PaymentService
             // 6. Extend auto_disable_date if today is beyond it
             if (! $isProratedApplied && $billing->auto_disable_date) {
                 $autoDisableDate = Carbon::parse($billing->auto_disable_date)->startOfDay();
-                $autoDisableMonth = $billing->auto_disable_month;
-                $disableDate = $autoDisableDate->copy()->addMonths($autoDisableMonth);
+                $autoDisableMonth = (int) $billing->auto_disable_month;
+                $disableDate = $autoDisableDate->copy()->addMonthsNoOverflow($autoDisableMonth);
 
                 if ($disableDate->lte(today())) {
                     while ($disableDate->lte(today())) {
-                        $disableDate->addMonth();
+                        $disableDate->addMonthsNoOverflow(1);
                     }
 
-                    $billing->auto_disable_date = $disableDate->copy()->subMonths($autoDisableMonth)->toDateString();
+                    $billing->auto_disable_date = $disableDate->copy()->subMonthsNoOverflow($autoDisableMonth)->toDateString();
                     $billing->save();
                 }
             }
 
-            // 7. Enable customer on Mikrotik Router
-            if ($customer->pppUser) {
+            DB::commit();
+        } catch (\Exception $e) {
+            DB::rollBack();
+            Log::error('PaymentService processing failed: '.$e->getMessage());
+            throw $e;
+        }
+
+        // 7. Provision/sync MikroTik Router OUTSIDE the DB transaction so a temporary router timeout never discards a paid collection
+        if ($customer->pppUser) {
+            try {
+                $mtCtrl = app(MikrotikController::class);
                 if ($customer->status === 'active') {
-                    // Enable secret (calls router via API/SSH)
-                    app(MikrotikController::class)->enablePPPSecret(
+                    $mtCtrl->enablePPPSecret(
                         $customer->customer_unique_id,
                         $customer->pppUser->router_name,
                         $customer->pppUser->username
                     );
 
-                    // Restore their original plan profile
-                    app(MikrotikController::class)->updatePPPSecret(
+                    $mtCtrl->updatePPPSecret(
                         $customer->pppUser->router_name,
                         $customer->pppUser->username,
                         'profile',
                         $customer->pppUser->profile
                     );
 
-                    // Kick any current session to force reconnect with the active profile
                     try {
-                        app(MikrotikController::class)->singleWrite(
+                        $mtCtrl->singleWrite(
                             $customer->pppUser->router_name,
-                            '/ppp active remove [find name="'.$customer->pppUser->username.'"]'
+                            '/ppp active remove [find name='.$mtCtrl->mtQuote($customer->pppUser->username).']'
                         );
                     } catch (\Exception $e) {
                         Log::debug('PaymentService session kick skipped: '.$e->getMessage());
                     }
 
-                    // Sync the local PPPSecrets status
                     PPPSecrets::where('id', $customer->ppp_user_id)->update(['status' => 'active']);
                 } else {
-                    // Disable secret on router if not active
-                    app(MikrotikController::class)->disablePPPSecret(
+                    $mtCtrl->disablePPPSecret(
                         $customer->customer_unique_id,
                         $customer->pppUser->router_name,
                         $customer->pppUser->username
                     );
                     PPPSecrets::where('id', $customer->ppp_user_id)->update(['status' => 'disabled']);
                 }
+            } catch (\Throwable $routerEx) {
+                Log::error("PaymentService committed payment [{$trxId}] for {$customer->customer_unique_id} but router sync failed: ".$routerEx->getMessage());
             }
-
-            DB::commit();
-
-            // Fire reseller commission event
-            event(new PackagePurchased($customer, $amount));
-
-            // 8. Send SMS confirmation
-            try {
-                $smsData = [
-                    'recipient' => $customer->mobile,
-                    'customer_name' => $customer->customer_name,
-                    'collection_amount' => $amount,
-                    'ip_or_user_name' => $customer->pppUser->username ?? '',
-                    'due_amount' => $newDue,
-                    'company_name' => siteUrlSettings('site_name') ?: config('app.name'),
-                ];
-                $smsResponse = app(SMSController::class)->paymentCollectionSMS($smsData);
-                if ($smsResponse && ! $smsResponse->isSuccessful()) {
-                    Log::warning("SMS Confirmation not delivered for {$customer->customer_unique_id}: ".$smsResponse->getMessage());
-                }
-            } catch (\Exception $smsEx) {
-                Log::error("SMS Confirmation failed for {$customer->customer_unique_id}: ".$smsEx->getMessage());
-            }
-
-            return true;
-
-        } catch (\Exception $e) {
-            DB::rollBack();
-            Log::error('PaymentService processing failed: '.$e->getMessage());
-            throw $e;
         }
+
+        // Fire reseller commission event
+        event(new PackagePurchased($customer, $amount));
+
+        // 8. Send SMS confirmation
+        try {
+            $smsData = [
+                'recipient' => $customer->mobile,
+                'customer_name' => $customer->customer_name,
+                'collection_amount' => $amount,
+                'ip_or_user_name' => $customer->pppUser->username ?? '',
+                'due_amount' => $newDue,
+                'company_name' => siteUrlSettings('site_name') ?: config('app.name'),
+            ];
+            $smsResponse = app(SMSController::class)->paymentCollectionSMS($smsData);
+            if ($smsResponse && ! $smsResponse->isSuccessful()) {
+                Log::warning("SMS Confirmation not delivered for {$customer->customer_unique_id}: ".$smsResponse->getMessage());
+            }
+        } catch (\Exception $smsEx) {
+            Log::error("SMS Confirmation failed for {$customer->customer_unique_id}: ".$smsEx->getMessage());
+        }
+
+        return true;
     }
 }

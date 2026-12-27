@@ -168,24 +168,31 @@ class ResellerVoucherManagement extends Component
             return;
         }
 
-        $voucher = Voucher::where('id', $id)
-            ->where('reseller_id', $reseller->id)
-            ->firstOrFail();
-
-        if ($voucher->status !== 'unused') {
-            flash()->error('Only unused vouchers can be cancelled.');
-
-            return;
-        }
-
-        if ($voucher->isExpired()) {
-            flash()->error('Expired vouchers cannot be cancelled.');
-
-            return;
-        }
-
         DB::beginTransaction();
         try {
+            $voucher = Voucher::where('id', $id)
+                ->where('reseller_id', $reseller->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($voucher->status !== 'unused') {
+                DB::rollBack();
+                flash()->error('Only unused vouchers can be cancelled.');
+
+                return;
+            }
+
+            if ($voucher->isExpired()) {
+                DB::rollBack();
+                flash()->error('Expired vouchers cannot be cancelled.');
+
+                return;
+            }
+
+            $refundAmount = $voucher->commission_paid_upfront
+                ? round((float) $voucher->value * (1 - (float) $reseller->commission_percentage / 100), 2)
+                : (float) $voucher->value;
+
             $voucher->update([
                 'status' => 'cancelled',
             ]);
@@ -193,7 +200,7 @@ class ResellerVoucherManagement extends Component
             $walletService = app(ResellerWalletService::class);
             $walletService->credit(
                 $reseller,
-                (float) $voucher->value,
+                $refundAmount,
                 'Refunded cancelled voucher: '.$voucher->code,
                 'voucher_cancellation',
                 $voucher->id
@@ -204,9 +211,9 @@ class ResellerVoucherManagement extends Component
             activity()
                 ->performedOn($voucher)
                 ->causedBy(auth()->user())
-                ->log("Cancelled reseller voucher {$voucher->code} valued at BDT ".number_format($voucher->value, 2).'. BDT '.number_format($voucher->value, 2).' refunded to wallet.');
+                ->log("Cancelled reseller voucher {$voucher->code} valued at BDT ".number_format($voucher->value, 2).'. BDT '.number_format($refundAmount, 2).' refunded to wallet.');
 
-            flash()->success("Successfully cancelled voucher {$voucher->code}. BDT ".number_format($voucher->value, 2).' has been refunded to your wallet.');
+            flash()->success("Successfully cancelled voucher {$voucher->code}. BDT ".number_format($refundAmount, 2).' has been refunded to your wallet.');
         } catch (\Exception $e) {
             DB::rollBack();
             flash()->error('Failed to cancel voucher: '.$e->getMessage());

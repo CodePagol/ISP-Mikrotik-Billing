@@ -1,11 +1,6 @@
     <div>
         <!-- Modern Responsive Glassmorphism Design System -->
         <style>
-            .fi-fo-file-upload .fi-fo-file-upload-editor {
-                width: 100% !important;
-                top: -10% !important;
-            }
-
             .glass-card {
                 background: rgba(var(--bs-body-bg-rgb), 0.72) !important;
                 backdrop-filter: blur(20px) saturate(180%);
@@ -14,6 +9,19 @@
                 box-shadow: 0 10px 30px -5px rgba(0, 0, 0, 0.05), 0 0 1px 1px rgba(255, 255, 255, 0.1) inset;
                 border-radius: 18px;
                 transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            }
+
+            /* Prevent backdrop-filter/transform from trapping Filament's position:fixed image editor modal */
+            .glass-card-panel,
+            .glass-card:has(.fi-fo-file-upload-editor) {
+                background: rgba(var(--bs-body-bg-rgb), 0.94) !important;
+                backdrop-filter: none !important;
+                -webkit-backdrop-filter: none !important;
+                transform: none !important;
+                filter: none !important;
+                border: 1px solid rgba(var(--bs-body-color-rgb), 0.08) !important;
+                box-shadow: 0 10px 30px -5px rgba(0, 0, 0, 0.05);
+                border-radius: 18px;
             }
 
             .modern-nav-pill {
@@ -151,8 +159,8 @@
 
         <!-- Global Loading Overlay -->
         <div wire:loading.delay wire:target="save, clearCacheAction, storageLinkAction, backupDatabaseAction"
-            class="position-fixed top-0 start-0 w-100 h-100 z-3"
-            style="background: rgba(0,0,0,0.4); backdrop-filter: blur(4px);">
+            class="position-fixed top-0 start-0 w-100 h-100"
+            style="z-index: 10060; background: rgba(0,0,0,0.4); backdrop-filter: blur(4px);">
             <div class="d-flex justify-content-center align-items-center h-100">
                 <div class="text-center bg-white dark:bg-dark p-4 rounded-4 shadow-lg text-dark dark:text-white"
                     style="min-width: 250px;">
@@ -642,7 +650,7 @@
                             </div>
                         @endif
 
-                        <div class="card border-0 shadow-sm p-4 glass-card min-vh-50"
+                        <div class="card border-0 shadow-sm p-4 glass-card-panel min-vh-50"
                             x-show="activeTab !== 'plugins'">
 
                             <!-- TAB 1: IDENTITY & SEO -->
@@ -760,28 +768,8 @@
 
                                 <h5 class="form-section-title text-primary fw-bold mt-5"><i
                                         class="bi bi-images me-2"></i>{{ __('Brand Assets & Media') }}</h5>
-                                <div class="row g-3">
-                                    <div class="col-md-4 card p-3 shadow-none border bg-light bg-opacity-25 rounded-3">
-                                        <label
-                                            class="form-label fw-bold text-center border-bottom pb-2">{{ __('Main Site Logo') }}</label>
-                                        <div wire:key="site_logo-wrapper">
-                                            {{ $this->form->getComponent('site_logo') }}
-                                        </div>
-                                    </div>
-                                    <div class="col-md-4 card p-3 shadow-none border bg-light bg-opacity-25 rounded-3">
-                                        <label
-                                            class="form-label fw-bold text-center border-bottom pb-2">{{ __('Square App Icon') }}</label>
-                                        <div wire:key="site_icon-wrapper">
-                                            {{ $this->form->getComponent('site_icon') }}
-                                        </div>
-                                    </div>
-                                    <div class="col-md-4 card p-3 shadow-none border bg-light bg-opacity-25 rounded-3">
-                                        <label
-                                            class="form-label fw-bold text-center border-bottom pb-2">{{ __('Browser Favicon') }}</label>
-                                        <div wire:key="site_favicon-wrapper">
-                                            {{ $this->form->getComponent('site_favicon') }}
-                                        </div>
-                                    </div>
+                                <div class="p-3 border bg-light bg-opacity-25 rounded-3">
+                                    {{ $this->brandAssetsForm }}
                                 </div>
 
                                 <h5 class="form-section-title text-primary fw-bold mt-5"><i
@@ -1175,18 +1163,9 @@
                                         class="bi bi-file-earmark-pdf me-2"></i>{{ __('Invoice Document Layout Design') }}
                                 </h5>
                                 <div class="row g-3">
-                                    <div class="col-md-4 card p-3 shadow-none border bg-light bg-opacity-25 rounded-3">
-                                        <label
-                                            class="form-label fw-bold text-center border-bottom pb-2">{{ __('Invoice PDF Logo') }}</label>
-                                        <div wire:key="site_invoice_logo-wrapper">
-                                            {{ $this->form->getComponent('site_invoice_logo') }}
-                                        </div>
-                                    </div>
-                                    <div class="col-md-4 card p-3 shadow-none border bg-light bg-opacity-25 rounded-3">
-                                        <label
-                                            class="form-label fw-bold text-center border-bottom pb-2">{{ __('Authorized Signature') }}</label>
-                                        <div wire:key="site_invoice_signature-wrapper">
-                                            {{ $this->form->getComponent('site_invoice_signature') }}
+                                    <div class="col-md-8">
+                                        <div class="card p-3 shadow-none border bg-light bg-opacity-25 rounded-3 h-100">
+                                            {{ $this->invoiceMediaForm }}
                                         </div>
                                     </div>
                                     <div class="col-md-4">
@@ -1214,9 +1193,7 @@
                                         <label
                                             class="form-label fw-bold text-primary-emphasis mb-2">{{ __('Terms & Conditions (Rich Editor)') }}</label>
                                         <div class="border rounded-3 p-2 bg-white">
-                                            <div wire:key="site_invoice_terms-wrapper">
-                                                {{ $this->form->getComponent('site_invoice_terms') }}
-                                            </div>
+                                            {{ $this->invoiceTermsForm }}
                                         </div>
                                     </div>
                                 </div>
@@ -1585,9 +1562,7 @@
                                         <label
                                             class="form-label fw-bold text-primary-emphasis mb-2">{{ __('Capture logs for selected routers:') }}</label>
                                         <div class="p-2 border rounded-3 bg-white">
-                                            <div wire:key="log_server_routers-wrapper">
-                                                {{ $this->form->getComponent('log_server_routers') }}
-                                            </div>
+                                            {{ $this->logRoutersForm }}
                                         </div>
                                     </div>
                                     <div class="col-12 mt-2">

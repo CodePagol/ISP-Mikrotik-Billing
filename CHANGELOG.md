@@ -4,6 +4,27 @@ All notable changes to the **ISP Mikrotik Billing** project will be documented i
 
 ---
 
+## [v3.0.1] - 2026-12-27
+
+### 🛡️ Security Hardening & Audit Fixes
+- **Authorization & Access Protection:** Hardened admin and reseller access boundaries across backups, payment callbacks, reseller operations, and collection management (preventing cross-reseller delete access).
+- **MikroTik API & SSH Stability:** Improved error trap detection, stateless SSH index handling, and terse output parsing for more reliable router management.
+
+### 💳 Billing & Payment Reliability
+- **Resilient Payment Commits:** Payments are now safely committed and deduplicated even if a router is temporarily unreachable, with renewal date overflow bugs fixed.
+- **Payment Endpoint & Verification Fixes:** Updated live payment gateway endpoint configuration and tightened callback/webhook validation.
+- **Reseller Improvements:** Fixed upfront voucher cancellation refunds to return the exact discounted cost and allowed independent resellers to create custom packages with matching names.
+
+### 🔌 Plugin Manager & Marketplace
+- **Improved Plugin Management:** Streamlined Plugin Manager activation and Marketplace experience while keeping standalone plugins isolated under `/plugins/`.
+
+### 🎨 UI / UX Improvements
+- **Main Site Setup & Media Uploads:** Upgraded Brand Assets, Invoice Media, Terms, and Log Router settings to full Filament forms with native image previews, fixed-ratio Image Editor, and reliable post-save preview restoration.
+- **Responsive Image Editor & Loading Overlay:** Fixed the Filament Image Editor modal positioning and small-screen layout with a sticky Save/Cancel footer, and raised the global Save loading overlay above the sidebar and navbar.
+- **User Profile Dashboard Refresh:** Polished the user profile cards, responsive 1/2/3/4-column permissions grid, 1-line horizontal form fields, compact browser session list, and tabbed header design.
+
+---
+
 ## [v3.0.0] - 2026-11-14
 
 ### 🌟 Major Release Highlights

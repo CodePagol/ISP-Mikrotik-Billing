@@ -29,6 +29,8 @@ class ManageRole extends Component
 
     public $confirmingRole = false;
 
+    public $role;
+
     protected $listeners = ['roleEdit' => 'editRole', 'roleDelete' => 'deleteRole'];
 
     public function mount()
@@ -79,7 +81,9 @@ class ManageRole extends Component
 
     public function saveRole()
     {
-        if (abortIfNoAccess(['Super Admin'], ['edit-user-role'], 'You do not have permission to save roles.')) {
+        $requiredPerm = $this->roleId ? ['edit-user-role'] : ['create-user-role'];
+        $msg = $this->roleId ? 'You do not have permission to edit roles.' : 'You do not have permission to create roles.';
+        if (abortIfNoAccess(['Super Admin'], $requiredPerm, $msg)) {
             return;
         }
 
@@ -115,7 +119,7 @@ class ManageRole extends Component
 
     public function deleteRole($roleId, $roleName)
     {
-        if (abortIfNoAccess(['Super Admin'], ['delete-role'], 'You do not have permission to delete roles.')) {
+        if (abortIfNoAccess(['Super Admin'], ['delete-user-role'], 'You do not have permission to delete roles.')) {
             return;
         }
         if ($roleName === 'Super Admin') {
@@ -136,6 +140,10 @@ class ManageRole extends Component
     #[On('sweetalert:confirmed')]
     public function onConfirmed(array $payload = []): void
     {
+        if (abortIfNoAccess(['Super Admin'], ['delete-user-role'], 'You do not have permission to delete roles.')) {
+            return;
+        }
+
         try {
             if (! $this->roleId) {
                 session()->flash('error', 'No role selected for deletion.');
@@ -164,7 +172,8 @@ class ManageRole extends Component
 
             session()->flash('success', 'Role successfully deleted.');
         } catch (\Throwable $e) {
-            dd($e->getMessage(), $e->getFile(), $e->getLine());
+            \Log::error('Failed to delete role: '.$e->getMessage());
+            session()->flash('error', 'Failed to delete role: '.$e->getMessage());
         }
     }
 

@@ -25,6 +25,8 @@ class CustomerSummary extends Component
 
     public $limit = 10;
 
+    public $expire_date = '';
+
     public function mount()
     {
         if (! hasAccess(['Super Admin'], ['payment-collection-report'])) {
@@ -117,7 +119,7 @@ class CustomerSummary extends Component
                 if ($customer->customerAddress) {
                     foreach ($customer->customerAddress as $address) {
                         $addrObj = new \stdClass();
-                        $addrObj->input_type_test = $address->input_type_test;
+                        $addrObj->input_type_text = $address->input_type_text;
                         $addrObj->input_type_dropdown = $address->input_type_dropdown;
                         $addrObj->input_type_textarea = $address->input_type_textarea;
                         $addresses[] = $addrObj;
@@ -268,7 +270,7 @@ class CustomerSummary extends Component
             foreach ($customer->customerAddress as $address) {
                 $addr = new \stdClass();
                 $addr->input_type_dropdown = $address->input_type_dropdown;
-                $addr->input_type_test = $address->input_type_test;
+                $addr->input_type_text = $address->input_type_text;
                 $addr->input_type_textarea = $address->input_type_textarea;
                 $addresses[] = $addr;
             }

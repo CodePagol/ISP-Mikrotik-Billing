@@ -121,39 +121,45 @@ class PaymentCollection extends Component
 
     public function calculatePayment()
     {
-        if ($this->info_data) {
-            $this->due_amount = (int) $this->info_data->billing->due_amount - (int) $this->paid_amount;
+        if (! $this->info_data || ! $this->info_data->billing) {
+            $this->due_amount = 0;
+            $this->expire_date = '';
+
+            return;
         }
 
-        if ($this->paid_amount >= 0 && $this->info_data) {
-            $this->advance_paid = (int) $this->paid_amount - (int) $this->total_amount;
+        $paid = is_numeric($this->paid_amount) ? (float) $this->paid_amount : 0.0;
+        $this->due_amount = (float) $this->info_data->billing->due_amount - $paid;
+
+        if ($paid >= 0) {
+            $this->advance_paid = $paid - (float) $this->total_amount;
+            $rent = (float) ($this->info_data->billing->monthly_rent ?: 1);
+            $rawDate = Carbon::parse($this->info_data->billing->auto_disable_date ?: today());
+            $now = now();
+            $alignedBase = $rawDate->copy()->setDate($now->year, $now->month, min($rawDate->day, $now->daysInMonth));
 
             if ($this->due_amount > 0) {
-                $extra_month = floor(((int) $this->due_amount) / (int) ($this->info_data->billing->monthly_rent == 0 || $this->info_data->billing->monthly_rent == null ? 1 : $this->info_data->billing->monthly_rent));
+                $extra_month = (int) floor($this->due_amount / $rent);
 
                 if ($extra_month < $this->info_data->billing->auto_disable_month) {
-                    $this->expire_date = Carbon::parse($this->info_data->billing->auto_disable_date)->month(now()->month)->year(now()->year)
-                        ->subMonths($extra_month)
+                    $this->expire_date = $alignedBase->copy()
+                        ->subMonthsNoOverflow($extra_month)
                         ->format('Y-m-d');
                 } else {
-                    $this->expire_date = Carbon::parse($this->info_data->billing->auto_disable_date)->month(now()->month)->year(now()->year)
-                        ->subMonths($this->info_data->billing->auto_disable_month)
-                        ->addMonths(1)
+                    $this->expire_date = $alignedBase->copy()
+                        ->subMonthsNoOverflow((int) $this->info_data->billing->auto_disable_month)
+                        ->addMonthsNoOverflow(1)
                         ->format('Y-m-d');
                 }
             } elseif ($this->advance_paid > 0) {
-                if ($this->info_data->billing->monthly_rent == 0 || $this->info_data->billing->monthly_rent == null) {
-                    $extra_month = 1;
-                } else {
-                    $extra_month = 1 + floor(((int) $this->advance_paid) / (int) $this->info_data->billing->monthly_rent);
-                }
+                $extra_month = 1 + (int) floor($this->advance_paid / $rent);
 
-                $this->expire_date = Carbon::parse($this->info_data->billing->auto_disable_date)->month(now()->month)->year(now()->year)
-                    ->addMonths($extra_month)
+                $this->expire_date = $alignedBase->copy()
+                    ->addMonthsNoOverflow($extra_month)
                     ->format('Y-m-d');
             } else {
-                $this->expire_date = Carbon::parse($this->info_data->billing->auto_disable_date)->month(now()->month)->year(now()->year)
-                    ->addMonths(1)
+                $this->expire_date = $alignedBase->copy()
+                    ->addMonthsNoOverflow(1)
                     ->format('Y-m-d');
             }
         } else {
@@ -168,30 +174,49 @@ class PaymentCollection extends Component
         $customer_id = decrypt($value);
         $this->customer_list = '';
         $this->customers = [];
-        $this->info_data = $this->resellerScope()
+        $customer = $this->resellerScope()
             ->where('customer_unique_id', $customer_id)
             ->with([
                 'customerAddress',
                 'billing',
                 'official',
                 'pppUser',
-                // 'collectionSummary' => function ($query) {
-                //     $query->whereMonth('collection_date', Carbon::now()->month)
-                //         ->whereYear('collection_date', Carbon::now()->year);
-                // }
             ])
             ->first();
+
+        if (! $customer || ! $customer->billing) {
+            $this->info_data = null;
+            flash()->error('Customer or billing record not found.');
+
+            return;
+        }
+
+        $this->info_data = $customer;
         $this->collectionSummary = CollectionSummary::where('customer_collection_unique_id', $customer_id)
             ->whereMonth('collection_date', Carbon::now()->month)
             ->whereYear('collection_date', Carbon::now()->year)
             ->get();
         $this->paid_amount = '';
         $this->total_amount = $this->info_data->billing->due_amount;
-        $this->due_amount = (int) $this->total_amount - (int) $this->paid_amount;
+        $this->due_amount = (float) $this->total_amount;
     }
 
     public function savePayment()
     {
+        if (abortIfNoAccess(['Super Admin'], ['payment-collection'])) {
+            return;
+        }
+
+        if (! $this->info_data) {
+            flash()->error('Please select a customer first.');
+
+            return;
+        }
+
+        $this->validate([
+            'paid_amount' => 'required|numeric|min:0.01',
+        ]);
+
         if ($this->info_data->status != 'active') {
             sweetalert()->showDenyButton()->info('Are you sure you want to Enable this customer?');
         }
@@ -203,18 +228,25 @@ class PaymentCollection extends Component
     #[On('sweetalert:confirmed')]
     public function onConfirmed(array $payload): void
     {
+        if (abortIfNoAccess(['Super Admin'], ['payment-collection'])) {
+            return;
+        }
+
         $customerUniqueId = is_array($this->info_data)
             ? ($this->info_data['customer_unique_id'] ?? null)
             : ($this->info_data->customer_unique_id ?? null);
 
         if ($customerUniqueId) {
-            $customer = CustomersInfo::where('customer_unique_id', $customerUniqueId)->first();
-            if ($customer) {
-                $customer->update([
-                    'status' => 'active',
-                ]);
-                $this->info_data = $customer;
+            $customer = $this->resellerScope()->where('customer_unique_id', $customerUniqueId)->first();
+            if (! $customer) {
+                flash()->error('Customer not found or unauthorized.');
+
+                return;
             }
+            $customer->update([
+                'status' => 'active',
+            ]);
+            $this->info_data = $customer;
 
             $customerEnable = new CustomersController;
             $customerEnable->customerEnable(encrypt($customerUniqueId));
@@ -230,23 +262,47 @@ class PaymentCollection extends Component
 
     public function paymentSubmit()
     {
+        if (abortIfNoAccess(['Super Admin'], ['payment-collection'])) {
+            return;
+        }
+
+        if (! $this->info_data) {
+            flash()->error('Please select a customer first.');
+
+            return;
+        }
+
+        $this->validate([
+            'paid_amount' => 'required|numeric|min:0.01',
+        ]);
+
+        $paidAmount = (float) $this->paid_amount;
+
         DB::beginTransaction();
         try {
+            $billing = BillingInfo::where('customer_bill_unique_id', $this->info_data->customer_unique_id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $maxInvoice = CollectionSummary::lockForUpdate()->max('invoice_no');
+            $invoiceNo = $maxInvoice ? ($maxInvoice + 1) : 100001;
+
             CollectionSummary::create([
                 'customer_collection_unique_id' => $this->info_data->customer_unique_id,
                 'collection_date' => Carbon::now(),
-                'collection_amount' => $this->paid_amount,
+                'collection_amount' => $paidAmount,
                 'collected_by' => auth()->user()->email,
                 'payment_status' => 'paid',
+                'invoice_no' => $invoiceNo,
+                'bill_month' => Carbon::now()->format('F Y'),
             ]);
 
-            BillingInfo::where('customer_bill_unique_id', $this->info_data->customer_unique_id)
-                ->update([
-                    'paid_amount' => $this->paid_amount + $this->info_data->billing->paid_amount,
-                    'paid_date' => Carbon::now(),
-                    'auto_disable_date' => $this->expire_date,
-                    'due_amount' => $this->due_amount,
-                ]);
+            $billing->update([
+                'paid_amount' => $billing->paid_amount + $paidAmount,
+                'paid_date' => Carbon::now(),
+                'auto_disable_date' => $this->expire_date ?: $billing->auto_disable_date,
+                'due_amount' => max(0, $billing->due_amount - $paidAmount),
+            ]);
             DB::commit();
         } catch (\Throwable $th) {
             DB::rollBack();

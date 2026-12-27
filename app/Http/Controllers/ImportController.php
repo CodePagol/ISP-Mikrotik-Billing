@@ -258,62 +258,83 @@ class ImportController extends Controller
             $rows = $reader->getRows();
             $collectedBy = strtok(auth()->user()->email ?? 'admin@example.com', '@');
 
-            foreach ($rows as $row) {
-                $normalizedRow = [];
-                foreach ($row as $key => $val) {
-                    $normKey = strtolower(str_replace([' ', '_', '-'], '', $key));
-                    $normalizedRow[$normKey] = $val;
-                }
-
-                $customer = $this->findCustomer($normalizedRow);
-
-                if (!$customer) {
-                    $skippedRows++;
-                    $skippedUsernames[] = $normalizedRow['customerid'] ?? $normalizedRow['username'] ?? 'Unknown';
-                    continue;
-                }
-
-                // Parse amount
-                $amount = 0;
-                foreach (['collectionamount', 'amount', 'collectedamount', 'payment', 'paid'] as $key) {
-                    if (isset($normalizedRow[$key]) && $normalizedRow[$key] !== '') {
-                        $amount = (float) $normalizedRow[$key];
-                        break;
+            \DB::transaction(function () use ($rows, $collectedBy, &$uploadedRows, &$skippedRows, &$skippedUsernames) {
+                foreach ($rows as $row) {
+                    $normalizedRow = [];
+                    foreach ($row as $key => $val) {
+                        $normKey = strtolower(str_replace([' ', '_', '-'], '', $key));
+                        $normalizedRow[$normKey] = $val;
                     }
-                }
 
-                if ($amount <= 0) {
-                    $skippedRows++;
-                    $skippedUsernames[] = ($customer->customer_unique_id . " (Amount: 0)");
-                    continue;
-                }
+                    $customer = $this->findCustomer($normalizedRow);
 
-                // Date
-                $dateStr = $normalizedRow['collectiondate'] ?? $normalizedRow['date'] ?? null;
-                $date = Carbon::now();
-                if ($dateStr) {
-                    try {
-                        $date = Carbon::parse($dateStr);
-                    } catch (\Exception $e) {
-                        $date = Carbon::now();
+                    if (!$customer) {
+                        $skippedRows++;
+                        $skippedUsernames[] = $normalizedRow['customerid'] ?? $normalizedRow['username'] ?? 'Unknown';
+                        continue;
                     }
+
+                    // Parse amount
+                    $amount = 0;
+                    foreach (['collectionamount', 'amount', 'collectedamount', 'payment', 'paid'] as $key) {
+                        if (isset($normalizedRow[$key]) && $normalizedRow[$key] !== '') {
+                            $amount = (float) $normalizedRow[$key];
+                            break;
+                        }
+                    }
+
+                    if ($amount <= 0) {
+                        $skippedRows++;
+                        $skippedUsernames[] = ($customer->customer_unique_id . " (Amount: 0)");
+                        continue;
+                    }
+
+                    $trxId = $normalizedRow['transactionid'] ?? null;
+                    if (! empty($trxId) && \App\Models\CollectionSummary::where('transaction_id', $trxId)->exists()) {
+                        $skippedRows++;
+                        $skippedUsernames[] = ($customer->customer_unique_id . " (Duplicate TrxID)");
+                        continue;
+                    }
+
+                    // Date
+                    $dateStr = $normalizedRow['collectiondate'] ?? $normalizedRow['date'] ?? null;
+                    $date = Carbon::now();
+                    if ($dateStr) {
+                        try {
+                            $date = Carbon::parse($dateStr);
+                        } catch (\Exception $e) {
+                            $date = Carbon::now();
+                        }
+                    }
+
+                    \App\Models\CollectionSummary::create([
+                        'customer_collection_unique_id' => $customer->customer_unique_id,
+                        'collection_date' => $date,
+                        'collection_amount' => $amount,
+                        'collected_by' => $normalizedRow['collectedby'] ?? $collectedBy,
+                        'payment_type' => $normalizedRow['paymenttype'] ?? 'prepaid',
+                        'payment_method' => $normalizedRow['paymentmethod'] ?? 'cash',
+                        'transaction_id' => $trxId,
+                        'payment_status' => $normalizedRow['paymentstatus'] ?? 'paid',
+                        'bill_month' => $normalizedRow['billmonth'] ?? $date->format('Y-m'),
+                        'invoice_no' => $normalizedRow['invoiceno'] ?? null,
+                    ]);
+
+                    // Synchronize BillingInfo with the imported payment
+                    $billing = \App\Models\BillingInfo::where('customer_bill_unique_id', $customer->customer_unique_id)
+                        ->lockForUpdate()
+                        ->first();
+                    if ($billing) {
+                        $billing->update([
+                            'paid_amount' => (float) $billing->paid_amount + $amount,
+                            'paid_date' => $date,
+                            'due_amount' => max(0, (float) $billing->due_amount - $amount),
+                        ]);
+                    }
+
+                    $uploadedRows++;
                 }
-
-                \App\Models\CollectionSummary::create([
-                    'customer_collection_unique_id' => $customer->customer_unique_id,
-                    'collection_date' => $date,
-                    'collection_amount' => $amount,
-                    'collected_by' => $normalizedRow['collectedby'] ?? $collectedBy,
-                    'payment_type' => $normalizedRow['paymenttype'] ?? 'prepaid',
-                    'payment_method' => $normalizedRow['paymentmethod'] ?? 'cash',
-                    'transaction_id' => $normalizedRow['transactionid'] ?? null,
-                    'payment_status' => $normalizedRow['paymentstatus'] ?? 'paid',
-                    'bill_month' => $normalizedRow['billmonth'] ?? $date->format('Y-m'),
-                    'invoice_no' => $normalizedRow['invoiceno'] ?? null,
-                ]);
-
-                $uploadedRows++;
-            }
+            });
         } catch (\Exception $e) {
             return redirect()->back()->with('error', 'Error processing file: '.$e->getMessage());
         }
@@ -343,59 +364,91 @@ class ImportController extends Controller
             $reader = SimpleExcelReader::create($filePath);
             $rows = $reader->getRows();
 
-            foreach ($rows as $row) {
-                $normalizedRow = [];
-                foreach ($row as $key => $val) {
-                    $normKey = strtolower(str_replace([' ', '_', '-'], '', $key));
-                    $normalizedRow[$normKey] = $val;
-                }
-
-                $customer = $this->findCustomer($normalizedRow);
-
-                if (!$customer) {
-                    $skippedRows++;
-                    $skippedUsernames[] = $normalizedRow['customerid'] ?? $normalizedRow['username'] ?? 'Unknown';
-                    continue;
-                }
-
-                // Extract parameters
-                $monthlyRent = null;
-                foreach (['monthlyrent', 'rent', 'amount', 'bill', 'billamount'] as $key) {
-                    if (isset($normalizedRow[$key]) && $normalizedRow[$key] !== '') {
-                        $monthlyRent = (float) $normalizedRow[$key];
-                        break;
+            \DB::transaction(function () use ($rows, &$uploadedRows, &$skippedRows, &$skippedUsernames) {
+                foreach ($rows as $row) {
+                    $normalizedRow = [];
+                    foreach ($row as $key => $val) {
+                        $normKey = strtolower(str_replace([' ', '_', '-'], '', $key));
+                        $normalizedRow[$normKey] = $val;
                     }
-                }
 
-                // If no rent in Excel, fall back to customer's package price if available
-                if ($monthlyRent === null) {
-                    $monthlyRent = $customer->package ? (float) $customer->package->price : 0;
-                }
+                    $customer = $this->findCustomer($normalizedRow);
 
-                // Date
-                $dateStr = $normalizedRow['summarydate'] ?? $normalizedRow['date'] ?? null;
-                $date = Carbon::now();
-                if ($dateStr) {
-                    try {
-                        $date = Carbon::parse($dateStr);
-                    } catch (\Exception $e) {
-                        $date = Carbon::now();
+                    if (!$customer) {
+                        $skippedRows++;
+                        $skippedUsernames[] = $normalizedRow['customerid'] ?? $normalizedRow['username'] ?? 'Unknown';
+                        continue;
                     }
+
+                    // Extract parameters
+                    $monthlyRent = null;
+                    foreach (['monthlyrent', 'rent', 'amount', 'bill', 'billamount'] as $key) {
+                        if (isset($normalizedRow[$key]) && $normalizedRow[$key] !== '') {
+                            $monthlyRent = (float) $normalizedRow[$key];
+                            break;
+                        }
+                    }
+
+                    // If no rent in Excel, fall back to customer's package price if available
+                    if ($monthlyRent === null) {
+                        $monthlyRent = $customer->package ? (float) $customer->package->price : 0;
+                    }
+
+                    if ($monthlyRent < 0) {
+                        $skippedRows++;
+                        $skippedUsernames[] = ($customer->customer_unique_id . " (Negative rent)");
+                        continue;
+                    }
+
+                    // Date
+                    $dateStr = $normalizedRow['summarydate'] ?? $normalizedRow['date'] ?? null;
+                    $date = Carbon::now();
+                    if ($dateStr) {
+                        try {
+                            $date = Carbon::parse($dateStr);
+                        } catch (\Exception $e) {
+                            $date = Carbon::now();
+                        }
+                    }
+
+                    $addCharge = isset($normalizedRow['additionalcharge']) ? max(0, (float) $normalizedRow['additionalcharge']) : 0;
+                    $discount = isset($normalizedRow['discount']) ? max(0, (float) $normalizedRow['discount']) : 0;
+                    $advance = isset($normalizedRow['advance']) ? max(0, (float) $normalizedRow['advance']) : 0;
+                    $vat = isset($normalizedRow['vat']) ? max(0, (float) $normalizedRow['vat']) : 0;
+                    $prevDue = isset($normalizedRow['previousdue']) ? max(0, (float) $normalizedRow['previousdue']) : 0;
+
+                    \App\Models\PaymentSummary::create([
+                        'customer_payment_unique_id' => $customer->customer_unique_id,
+                        'summary_date' => $date,
+                        'monthly_rent' => $monthlyRent,
+                        'additional_charge' => $addCharge,
+                        'discount' => $discount,
+                        'advance' => $advance,
+                        'vat' => $vat,
+                        'previous_due' => $prevDue,
+                    ]);
+
+                    // Synchronize BillingInfo totals with imported monthly bill
+                    $billing = \App\Models\BillingInfo::where('customer_bill_unique_id', $customer->customer_unique_id)
+                        ->lockForUpdate()
+                        ->first();
+                    if ($billing) {
+                        $totalAmount = max(0, $monthlyRent + $addCharge + $vat + $prevDue - $discount - $advance);
+                        $billing->update([
+                            'monthly_rent' => $monthlyRent,
+                            'additional_charge' => $addCharge,
+                            'discount' => $discount,
+                            'advance' => $advance,
+                            'vat' => $vat,
+                            'previous_due' => $prevDue,
+                            'total_amount' => $totalAmount,
+                            'due_amount' => max(0, $totalAmount - (float) $billing->paid_amount),
+                        ]);
+                    }
+
+                    $uploadedRows++;
                 }
-
-                \App\Models\PaymentSummary::create([
-                    'customer_payment_unique_id' => $customer->customer_unique_id,
-                    'summary_date' => $date,
-                    'monthly_rent' => $monthlyRent,
-                    'additional_charge' => isset($normalizedRow['additionalcharge']) ? (float)$normalizedRow['additionalcharge'] : 0,
-                    'discount' => isset($normalizedRow['discount']) ? (float)$normalizedRow['discount'] : 0,
-                    'advance' => isset($normalizedRow['advance']) ? (float)$normalizedRow['advance'] : 0,
-                    'vat' => isset($normalizedRow['vat']) ? (float)$normalizedRow['vat'] : 0,
-                    'previous_due' => isset($normalizedRow['previousdue']) ? (float)$normalizedRow['previousdue'] : 0,
-                ]);
-
-                $uploadedRows++;
-            }
+            });
         } catch (\Exception $e) {
             return redirect()->back()->with('error', 'Error processing file: '.$e->getMessage());
         }

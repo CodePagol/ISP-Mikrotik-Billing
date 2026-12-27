@@ -232,6 +232,20 @@ class PluginManager
             return false;
         }
 
+        // Local cryptographic Ed25519 signature + domain-lock verification (if plugin embeds a public_key)
+        $publicKey = config($plugin->getId() . '.public_key');
+        if (! empty($publicKey)) {
+            $check = app(\App\Services\PluginLicenseService::class)->verifySignedKey(
+                $key,
+                $plugin->getId(),
+                (string) $publicKey
+            );
+
+            if (! $check['valid']) {
+                return false;
+            }
+        }
+
         $server = config('plugins.license_server');
 
         // No license server configured → honor-system mode, allow it
@@ -239,26 +253,41 @@ class PluginManager
             return true;
         }
 
-        $graceHours = (int) config('plugins.license_grace_hours', 72);
-        $cacheKey   = 'plugin_license_' . $plugin->getId() . '_' . md5($key);
+        $graceHours    = (int) config('plugins.license_grace_hours', 72);
+        $keyHash       = md5($key);
+        $cacheKey      = 'plugin_license_' . $plugin->getId() . '_' . $keyHash;
+        $lastValidKey  = 'plugin_license_verified_' . $plugin->getId() . '_' . $keyHash;
 
-        return Cache::remember($cacheKey, now()->addHours($graceHours), function () use ($plugin, $key, $server) {
-            try {
-                $response = Http::timeout(5)->post("{$server}/api/validate", [
-                    'plugin'      => $plugin->getId(),
-                    'version'     => $plugin->getVersion(),
-                    'license_key' => $key,
-                    'domain'      => request()->getHost(),
-                ]);
+        $cached = Cache::get($cacheKey);
+        if ($cached !== null) {
+            return (bool) $cached;
+        }
 
-                return $response->successful() && (bool) ($response->json('valid') ?? false);
+        try {
+            $response = Http::timeout(5)->post("{$server}/api/validate", [
+                'plugin'      => $plugin->getId(),
+                'version'     => $plugin->getVersion(),
+                'license_key' => $key,
+                'domain'      => request()->getHost(),
+            ]);
 
-            } catch (\Throwable $e) {
-                // License server unreachable → fail open (grace period)
-                Log::warning("[PluginManager] License server unreachable for [{$plugin->getId()}]: {$e->getMessage()}");
-                return true;
+            $isValid = $response->successful() && (bool) ($response->json('valid') ?? false);
+            if ($isValid) {
+                Cache::put($lastValidKey, true, now()->addHours($graceHours));
+                Cache::put($cacheKey, true, now()->addHours(min(6, max(1, $graceHours))));
+            } else {
+                Cache::forget($lastValidKey);
+                Cache::put($cacheKey, false, now()->addMinutes(15));
             }
-        });
+
+            return $isValid;
+        } catch (\Throwable $e) {
+            // Only honor offline grace period if this key was previously verified within $graceHours
+            $previouslyVerified = (bool) Cache::get($lastValidKey, false);
+            Log::warning("[PluginManager] License server unreachable for [{$plugin->getId()}] (previouslyVerified=" . ($previouslyVerified ? 'yes' : 'no') . "): {$e->getMessage()}");
+
+            return $previouslyVerified;
+        }
     }
 
     // ──────────────────────────────────────────────────────────────────────────

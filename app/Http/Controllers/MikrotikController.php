@@ -21,7 +21,7 @@ class MikrotikController extends Controller
      */
     protected function getPooledApiService(string $ip, int $port, string $username, string $password, int $timeout = 3): MikrotikApiService
     {
-        $key = "{$ip}:{$port}:{$username}";
+        $key = "{$ip}:{$port}:{$username}:".md5($password);
         if (! isset(self::$apiPool[$key])) {
             self::$apiPool[$key] = new MikrotikApiService($ip, $port, $username, $password, $timeout);
         }
@@ -34,8 +34,8 @@ class MikrotikController extends Controller
      */
     protected function getPooledSshService(string $ip, int $port, string $username, string $password, int $timeout = 5): MikrotikSSHService
     {
-        $key = "{$ip}:{$port}:{$username}";
-        if (! isset(self::$sshPool[$key])) {
+        $key = "{$ip}:{$port}:{$username}:".md5($password);
+        if (! isset(self::$sshPool[$key]) || ! self::$sshPool[$key]->isConnected()) {
             self::$sshPool[$key] = new MikrotikSSHService($ip, $port, $username, $password, $timeout);
         }
 
@@ -72,6 +72,171 @@ class MikrotikController extends Controller
         }
 
         return '"'.str_replace(['\\', '"'], ['\\\\', '\"'], $val).'"';
+    }
+
+    /**
+     * Unquote and unescape a RouterOS CLI value produced by mtQuote() or user input.
+     */
+    protected function mtUnquote(string $value): string
+    {
+        $value = trim($value);
+        if (strlen($value) >= 2 && (
+            (str_starts_with($value, '"') && str_ends_with($value, '"')) ||
+            (str_starts_with($value, "'") && str_ends_with($value, "'"))
+        )) {
+            $value = substr($value, 1, -1);
+        }
+
+        return str_replace(['\\"', '\\\\'], ['"', '\\'], $value);
+    }
+
+    /**
+     * Extract an API trap/error message from RouterOS API response arrays across client formats.
+     * evilfreelancer/routeros-api-php stores !trap messages under ['after']['message'].
+     */
+    protected function extractApiTrapMessage(mixed $response): ?string
+    {
+        if (! is_array($response)) {
+            return null;
+        }
+        if (isset($response['after']['message'])) {
+            return (string) $response['after']['message'];
+        }
+        if (isset($response['!trap'])) {
+            return (string) ($response['!trap'][0]['message'] ?? 'Unknown API Trap');
+        }
+        if (($response[0] ?? null) === '!trap') {
+            return (string) ($response[1]['message'] ?? 'Unknown API Trap');
+        }
+
+        return null;
+    }
+
+    /**
+     * Detect whether an SSH CLI response represents a RouterOS error.
+     */
+    protected function isSshErrorText(string $text): bool
+    {
+        $lowered = strtolower(trim($text));
+        if ($lowered === '') {
+            return false;
+        }
+
+        foreach ([
+            'failure',
+            'error',
+            'invalid',
+            'no such',
+            'does not match',
+            'bad command',
+            'syntax',
+            'already',
+            'cannot',
+            'denied',
+            'not enough permissions',
+        ] as $needle) {
+            if (str_contains($lowered, $needle)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Rewrite numeric terminal indices (e.g. numbers=0) in stateless SSH exec commands
+     * into dynamic RouterOS [:pick [<menu> find] <index>] lookups.
+     */
+    protected function rewriteStatelessSshNumbers(string $sshCmd): string
+    {
+        if (! preg_match('/^(\/?[^\s]+(?:\s+[^\s]+)*?)\s+(set|remove|enable|disable|move)\s+(.+)$/is', trim($sshCmd), $m)) {
+            return $sshCmd;
+        }
+
+        $menuPath = '/'.ltrim(trim($m[1]), '/');
+        $action = $m[2];
+        $rest = $m[3];
+
+        $rewritten = preg_replace_callback('/\b(numbers|destination)=(\d+)\b/', function ($nm) use ($menuPath) {
+            return $nm[1].'=[:pick ['.$menuPath.' find] '.$nm[2].']';
+        }, $rest);
+
+        return '/'.ltrim(trim($m[1]), '/')." {$action} {$rewritten}";
+    }
+
+    /**
+     * Translate and execute a RouterOS [find ...] or [/path find ...] command over the API.
+     *
+     * @throws \Exception when an API trap occurs
+     */
+    protected function executeApiFindWrite(MikrotikApiService $api, string $routerName, string $lcmd, array $apiParams): ?string
+    {
+        $findPattern = '/^(\/?[^\s]+(?:\s+[^\s]+)*?)\s+(set|remove|enable|disable|print)\s+(.+)$/is';
+        if (! preg_match($findPattern, $lcmd, $m) || ! preg_match('/\[(?:[^\]]*?\s+)?find\s+/', $m[3])) {
+            return null;
+        }
+
+        $path = '/'.str_replace(' ', '/', trim($m[1], '/ '));
+        $action = strtolower($m[2]);
+        $rest = trim($m[3]);
+
+        // Match both "[find ...]" / "[/menu find ...] props" AND "props [find ...]"
+        if (preg_match('/^\[(?:[^\]]*?\s+)?find\s+(.*?)\]\s*(.*)$/s', $rest, $fm)) {
+            $finder = trim($fm[1]);
+            $props = trim($fm[2]);
+        } elseif (preg_match('/^(.*?)\s*\[(?:[^\]]*?\s+)?find\s+(.*?)\]\s*$/s', $rest, $fm)) {
+            $props = trim($fm[1]);
+            $finder = trim($fm[2]);
+        } else {
+            return null;
+        }
+
+        // Strip optional leading "where " in RouterOS find syntax
+        $finder = preg_replace('/^where\s+/i', '', $finder);
+
+        // Parse all key=value pairs from finder
+        preg_match_all('/([^\s=]+)=("(?:[^"\\\\]|\\\\.)*"|[^\s"]+)/', $finder, $fMatches, PREG_SET_ORDER);
+        if (empty($fMatches)) {
+            return null;
+        }
+
+        $filters = [];
+        foreach ($fMatches as $fMatch) {
+            $filters[trim($fMatch[1])] = $this->mtUnquote($fMatch[2]);
+        }
+
+        $printResult = $api->executeCommand($path.'/print', [], $filters);
+        if ($trap = $this->extractApiTrapMessage($printResult)) {
+            throw new \Exception($trap);
+        }
+
+        $matchedRows = array_values(array_filter($printResult, fn ($row) => is_array($row) && isset($row['.id'])));
+        if (empty($matchedRows)) {
+            // Matching RouterOS CLI semantics: find returned 0 items, do not corrupt into literal [find API path
+            $this->invalidateRouterCache($routerName);
+
+            return 'OK';
+        }
+
+        $extraProps = $apiParams;
+        if (! empty($props)) {
+            preg_match_all('/([^\s=]+)=("(?:[^"\\\\]|\\\\.)*"|[^\s"]+)/', $props, $pm, PREG_SET_ORDER);
+            foreach ($pm as $match) {
+                $extraProps[trim($match[1])] = $this->mtUnquote($match[2]);
+            }
+        }
+
+        foreach ($matchedRows as $row) {
+            $finalParams = array_merge(['.id' => $row['.id']], $extraProps);
+            $res = $api->executeCommand($path.'/'.$action, $finalParams);
+            if ($trap = $this->extractApiTrapMessage($res)) {
+                throw new \Exception($trap);
+            }
+        }
+
+        $this->invalidateRouterCache($routerName);
+
+        return 'OK';
     }
 
     /**
@@ -112,20 +277,15 @@ class MikrotikController extends Controller
                 }
 
                 // Check for MikroTik API Traps or Error messages in array response
-                if (is_array($response)) {
-                    if (isset($response['!trap'])) {
-                        $msg = $response['!trap'][0]['message'] ?? 'Unknown API Trap';
-                        throw new \Exception('API Trap: '.$msg);
-                    }
-                    if (isset($response['after']['message'])) {
-                        throw new \Exception('API Error: '.$response['after']['message']);
-                    }
+                if ($trapMsg = $this->extractApiTrapMessage($response)) {
+                    throw new \Exception('API Error: '.$trapMsg);
                 }
 
                 return ['status' => true, 'type' => 'API', 'data' => $response];
 
             } catch (\Exception $e) {
                 $apiError = $e->getMessage();
+                unset(self::$apiPool["{$ip}:{$apiPort}:{$username}:".md5($password)]);
                 // API failed fast — falling back to SSH immediately
             }
         }
@@ -149,30 +309,18 @@ class MikrotikController extends Controller
                     }
                 }
 
-                // For WRITE commands, if the response is not empty, check if it contains a MikroTik error
-                if ($sshCmd && ! str_contains($sshCmd, 'print')) {
-                    if (is_string($response) && ! empty($response)) {
-                        $lowered = strtolower($response);
-                        if (str_contains($lowered, 'failure') ||
-                            str_contains($lowered, 'error') ||
-                            str_contains($lowered, 'invalid') ||
-                            str_contains($lowered, 'no such') ||
-                            str_contains($lowered, 'does not match') ||
-                            str_contains($lowered, 'bad command') ||
-                            str_contains($lowered, 'syntax') ||
-                            str_contains($lowered, 'already') ||
-                            str_contains($lowered, 'cannot') ||
-                            str_contains($lowered, 'denied') ||
-                            str_contains($lowered, 'not ')
-                        ) {
-                            throw new \Exception($response);
-                        }
+                // For WRITE commands, inspect returned lines in case RouterOS printed a non-fatal notice/error
+                if ($sshCmd && ! str_contains($sshCmd, 'print') && ! empty($response)) {
+                    $joined = implode(' ', array_map(fn ($item) => is_array($item) ? implode(' ', $item) : (string) $item, $response));
+                    if ($this->isSshErrorText($joined)) {
+                        throw new \Exception($joined);
                     }
                 }
 
                 return ['status' => true, 'type' => 'SSH', 'data' => $response];
 
             } catch (\Exception $e) {
+                unset(self::$sshPool["{$ip}:{$sshPort}:{$username}:".md5($password)]);
                 $message = $apiError ? 'Both API and SSH failed' : 'SSH failed';
                 $detail = $apiError
                     ? "API: {$apiError} | SSH: {$e->getMessage()}"
@@ -265,14 +413,16 @@ class MikrotikController extends Controller
                         $isPrint ? $apiParams : []
                     );
 
-                    if (is_array($res) && ! isset($res['!trap'])) {
-                        return $res;
+                    if ($trap = $this->extractApiTrapMessage($res)) {
+                        \Log::debug("Mikrotik [{$routerName}] API Read Trap: {$trap}");
+                        throw new \Exception('API Read Trap: '.$trap);
                     }
 
-                    if (isset($res['!trap'])) {
-                        \Log::debug("Mikrotik [{$routerName}] API Read Trap: ".($res['!trap'][0]['message'] ?? 'Unknown Error'));
+                    if (is_array($res)) {
+                        return $res;
                     }
                 } catch (\Exception $e) {
+                    unset(self::$apiPool["{$router->ip_address}:{$router->api_port}:{$router->username}:".md5($router->password)]);
                     \Log::debug("Mikrotik [{$routerName}] API Read Fail (falling back to SSH): ".$e->getMessage());
                     if (! $router->ssh_port) {
                         throw $e;
@@ -290,11 +440,13 @@ class MikrotikController extends Controller
                     } catch (\Exception $e) {
                         if (str_contains($sshCmd, 'show-sensitive')) {
                             $retryCmd = str_replace(' show-sensitive', '', $sshCmd);
+
                             return $ssh->executeCommandParsable($retryCmd);
                         }
                         throw $e;
                     }
                 } catch (\Exception $e) {
+                    unset(self::$sshPool["{$router->ip_address}:{$router->ssh_port}:{$router->username}:".md5($router->password)]);
                     \Log::error("Mikrotik [{$routerName}] SSH Read Fail: ".$e->getMessage());
                     if ($showErrorFlash) {
                         throw $e;
@@ -340,23 +492,12 @@ class MikrotikController extends Controller
                     }
                 }
 
+                $sshCmd = $this->rewriteStatelessSshNumbers($sshCmd);
+
                 $ssh = $this->getPooledSshService($router->ip_address, $router->ssh_port, $router->username, $router->password, 5);
                 $res = (string) $ssh->executeCommand($sshCmd);
 
-                // Basic error detection for SSH
-                $lowered = strtolower($res);
-                if (str_contains($lowered, 'failure') ||
-                    str_contains($lowered, 'error') ||
-                    str_contains($lowered, 'invalid') ||
-                    str_contains($lowered, 'no such') ||
-                    str_contains($lowered, 'does not match') ||
-                    str_contains($lowered, 'bad command') ||
-                    str_contains($lowered, 'syntax') ||
-                    str_contains($lowered, 'already') ||
-                    str_contains($lowered, 'cannot') ||
-                    str_contains($lowered, 'denied') ||
-                    str_contains($lowered, 'not ')
-                ) {
+                if ($this->isSshErrorText($res)) {
                     throw new \Exception('MikroTik SSH Error: '.$res);
                 }
 
@@ -364,6 +505,7 @@ class MikrotikController extends Controller
 
                 return $res ?: 'OK';
             } catch (\Exception $e) {
+                unset(self::$sshPool["{$router->ip_address}:{$router->ssh_port}:{$router->username}:".md5($router->password)]);
                 if (! $router->api_port) {
                     throw $e;
                 }
@@ -377,57 +519,16 @@ class MikrotikController extends Controller
                 $api = $this->getPooledApiService($router->ip_address, $router->api_port, $router->username, $router->password, 3);
                 $lcmd = ltrim($command, '/');
 
-                // Atomic [find ...] mapping: resolve name-based selector to internal .id for API
-                // Supports BOTH orderings: "set [find k=v] props" (correct SSH) and "set props [find k=v]" (legacy)
-                if (str_contains($lcmd, '[find ')) {
-                    $findPattern = '/^(\/?[^\s]+(?:\s+[^\s]+)*?)\s+(set|remove|enable|disable|print)\s+(.+)$/i';
-                    if (preg_match($findPattern, $lcmd, $m) && str_contains($m[3], '[find ')) {
-                        $pa = trim($m[1]);
-                        $path = '/'.str_replace(' ', '/', $pa);
-                        $action = strtolower($m[2]);
-                        $rest = trim($m[3]);
-
-                        // [find ...] BEFORE props (correct RouterOS order)
-                        if (preg_match('/^\[find\s+(.*?)\]\s*(.*)$/s', $rest, $fm)) {
-                            $finder = trim($fm[1]);
-                            $props = trim($fm[2]);
-                            // [find ...] AFTER props (legacy/backward-compat order)
-                        } elseif (preg_match('/^(.*?)\s*\[find\s+(.*?)\]\s*$/s', $rest, $fm)) {
-                            $props = trim($fm[1]);
-                            $finder = trim($fm[2]);
-                        } else {
-                            $finder = null;
-                            $props = $rest;
-                        }
-
-                        if ($finder) {
-                            $fparts = explode('=', $finder, 2);
-                            $fk = trim($fparts[0]);
-                            $fv = trim($fparts[1] ?? '', '"\'');
-
-                            $printResult = $api->executeCommand($path.'/print', [], [$fk => $fv]);
-                            if (! empty($printResult) && isset($printResult[0]['.id'])) {
-                                $id = $printResult[0]['.id'];
-                                $finalParams = array_merge(['.id' => $id], $apiParams);
-                                if (! empty($props)) {
-                                    preg_match_all('/([^\s=]+)=(".*?"|[^\s"]+)/', $props, $pm, PREG_SET_ORDER);
-                                    foreach ($pm as $match) {
-                                        $finalParams[trim($match[1])] = trim($match[2], '"\'');
-                                    }
-                                }
-                                $res = $api->executeCommand($path.'/'.$action, $finalParams);
-                                if (! is_array($res) || ! isset($res['!trap'])) {
-                                    $this->invalidateRouterCache($routerName);
-
-                                    return is_array($res) ? 'OK' : (string) $res;
-                                }
-                            }
-                        }
+                // Atomic [find ...] / [/path find ...] mapping: resolve selectors to internal .id for API
+                if (str_contains($lcmd, 'find ')) {
+                    $findOut = $this->executeApiFindWrite($api, $routerName, $lcmd, $apiParams);
+                    if ($findOut !== null) {
+                        return $findOut;
                     }
                 }
 
-                // Normal API fallback Parsing
-                preg_match_all('/(?:"[^"]*"|[^\s"]+)+/', $lcmd, $matches);
+                // Normal API fallback Parsing (respecting escaped quotes produced by mtQuote)
+                preg_match_all('/(?:"(?:[^"\\\\]|\\\\.)*"|[^\s"]+)+/', $lcmd, $matches);
                 $parts = $matches[0] ?? [];
                 $baseCmd = '/';
                 $params = $apiParams;
@@ -435,7 +536,7 @@ class MikrotikController extends Controller
                 foreach ($parts as $part) {
                     if (str_contains($part, '=')) {
                         [$key, $val] = explode('=', $part, 2);
-                        $params[$key] = trim($val, '"');
+                        $params[$key] = $this->mtUnquote($val);
                     } else {
                         $baseCmd .= ($baseCmd !== '/' ? '/' : '').$part;
                     }
@@ -444,21 +545,21 @@ class MikrotikController extends Controller
                 $res = $api->executeCommand($baseCmd, $params);
 
                 // If API failed (Trap returned), try adding .id=*0 for singleton sets
-                if (is_array($res) && isset($res['!trap']) && str_starts_with($baseCmd, '/interface/') && str_ends_with($baseCmd, '/set') && ! isset($params['.id']) && ! isset($params['numbers'])) {
+                if ($this->extractApiTrapMessage($res) !== null && str_starts_with($baseCmd, '/interface/') && str_ends_with($baseCmd, '/set') && ! isset($params['.id']) && ! isset($params['numbers'])) {
                     $params['.id'] = '*0';
                     $res = $api->executeCommand($baseCmd, $params);
                 }
 
-                if (! is_array($res) || ! isset($res['!trap'])) {
-                    $this->invalidateRouterCache($routerName);
+                if ($trap = $this->extractApiTrapMessage($res)) {
+                    throw new \Exception($trap);
+                }
 
-                    return is_array($res) ? 'OK' : (string) $res;
-                }
-                if (isset($res['!trap'])) {
-                    throw new \Exception($res['!trap'][0]['message'] ?? 'API Trap');
-                }
+                $this->invalidateRouterCache($routerName);
+
+                return 'OK';
 
             } catch (\Exception $e) {
+                unset(self::$apiPool["{$router->ip_address}:{$router->api_port}:{$router->username}:".md5($router->password)]);
                 throw new \Exception('Mikrotik WR Failed (API): '.$e->getMessage());
             }
         }
@@ -500,10 +601,11 @@ class MikrotikController extends Controller
 
     // ─── Generic CRUD Helpers ────────────────────────────────────────────────
 
-    public function getItems(string $routerName, string $path): array
+    public function getItems(string $routerName, string $path, bool $bypassCache = false): array
     {
         $sensitive = (str_contains($path, 'secret') || str_contains($path, 'user')) ? ' show-sensitive' : '';
-        return $this->singleRead($routerName, "{$path}/print", ltrim($path, '/')." print without-paging terse{$sensitive}");
+
+        return $this->singleRead($routerName, "{$path}/print", ltrim($path, '/')." print without-paging terse{$sensitive}", [], true, $bypassCache);
     }
 
     protected function removeByName(string $routerName, string $path, string $name): string
@@ -513,7 +615,7 @@ class MikrotikController extends Controller
 
     protected function removeByAddress(string $routerName, string $path, string $address): string
     {
-        return $this->singleWrite($routerName, "{$path} remove [find address=\"{$address}\"]");
+        return $this->singleWrite($routerName, "{$path} remove [find address=".$this->mtQuote($address).']');
     }
 
     protected function toggleByName(string $routerName, string $path, string $name, bool $enable): string
@@ -521,14 +623,30 @@ class MikrotikController extends Controller
         return $this->singleWrite($routerName, "{$path} ".($enable ? 'enable' : 'disable').' [find name='.$this->mtQuote($name).']');
     }
 
-    protected function toggleByIndex(string $routerName, string $path, int $index, bool $enable): string
+    protected function resolveTargetIdByIndex(string $routerName, string $path, int $index, ?string $explicitId = null): string
     {
-        return $this->singleWrite($routerName, "{$path} ".($enable ? 'enable' : 'disable')." {$index}");
+        if (! empty($explicitId) && str_starts_with($explicitId, '*')) {
+            return $explicitId;
+        }
+
+        $apiPath = '/'.str_replace(' ', '/', trim($path, '/ '));
+        $items = $this->getItems($routerName, $apiPath, true);
+
+        return (string) ($items[$index]['.id'] ?? $items[$index]['id'] ?? $explicitId ?? $index);
     }
 
-    protected function removeByIndex(string $routerName, string $path, int $index): string
+    protected function toggleByIndex(string $routerName, string $path, int $index, bool $enable, ?string $explicitId = null): string
     {
-        return $this->singleWrite($routerName, "{$path} remove {$index}");
+        $targetId = $this->resolveTargetIdByIndex($routerName, $path, $index, $explicitId);
+
+        return $this->singleWrite($routerName, "{$path} ".($enable ? 'enable' : 'disable')." numbers={$targetId}");
+    }
+
+    protected function removeByIndex(string $routerName, string $path, int $index, ?string $explicitId = null): string
+    {
+        $targetId = $this->resolveTargetIdByIndex($routerName, $path, $index, $explicitId);
+
+        return $this->singleWrite($routerName, "{$path} remove numbers={$targetId}");
     }
 
     public function moveItem(string $routerName, string $path, string $id, ?string $destinationId = null): string
@@ -596,7 +714,7 @@ class MikrotikController extends Controller
         try {
             // Priority 1: Soft Disable (Redirect via Expired profile)
             // We use 'set' with 'profile=Expired'. This is the standard way to change properties.
-            $this->singleWrite($routerName, "/ppp secret set [find name={$quotedUser}] profile=\"{$expiredProfile}\"");
+            $this->singleWrite($routerName, '/ppp secret set [find name='.$quotedUser.'] profile='.$this->mtQuote($expiredProfile));
 
             // Kick the active session to force reconnect with Expired profile
             $this->singleWrite($routerName, "/ppp active remove [find name={$quotedUser}]");
@@ -664,13 +782,15 @@ class MikrotikController extends Controller
         ?string $rateLimit,
         ?string $localAddress = null,
         ?string $remoteAddress = null,
-        ?string $routerName = null
+        ?string $routerName = null,
+        ?string $comment = null
     ): array {
         return $this->forEachRouter(function ($rName, $router) use (
             $name,
             $rateLimit,
             $localAddress,
-            $remoteAddress
+            $remoteAddress,
+            $comment
         ) {
             $params = [];
 
@@ -684,6 +804,10 @@ class MikrotikController extends Controller
 
             if (! empty($remoteAddress)) {
                 $params['remote-address'] = $remoteAddress;
+            }
+
+            if (! empty($comment)) {
+                $params['comment'] = $comment;
             }
 
             // Check exists (Robust check via API + SSH)
@@ -719,14 +843,16 @@ class MikrotikController extends Controller
         ?string $rateLimit,
         ?string $localAddress = null,
         ?string $remoteAddress = null,
-        ?string $routerName = null
+        ?string $routerName = null,
+        ?string $comment = null
     ): array {
         return $this->forEachRouter(function ($rName, $router) use (
             $oldName,
             $newName,
             $rateLimit,
             $localAddress,
-            $remoteAddress
+            $remoteAddress,
+            $comment
         ) {
             $params = [];
 
@@ -744,6 +870,10 @@ class MikrotikController extends Controller
 
             if (! empty($remoteAddress)) {
                 $params['remote-address'] = $remoteAddress;
+            }
+
+            if (! empty($comment)) {
+                $params['comment'] = $comment;
             }
 
             if (! empty($params)) {
@@ -1005,7 +1135,7 @@ class MikrotikController extends Controller
     public function getOvpnConfig(string $routerName): array
     {
         $res = $this->getItems($routerName, '/interface/ovpn-server/server');
-        if (empty($res) || (isset($res[0]) && $res[0] === '!trap')) {
+        if (empty($res) || $this->extractApiTrapMessage($res) !== null) {
             return [];
         }
 
@@ -1090,7 +1220,7 @@ class MikrotikController extends Controller
             $params['comment'] = $p['comment'];
         }
 
-        $sshBase = 'name='.$this->mtQuote($params['name']).' password='.$this->mtQuote($params['password']).' profile='.$this->mtQuote($params['profile'])." service={$service}";
+        $sshBase = 'name='.$this->mtQuote($params['name']).' password='.$this->mtQuote($params['password']).' profile='.$this->mtQuote($params['profile']).' service='.$this->mtQuote($service);
         if (! empty($p['local_address'])) {
             $sshBase .= ' local-address='.$this->mtQuote($p['local_address']);
         }
@@ -1104,17 +1234,15 @@ class MikrotikController extends Controller
             $sshBase .= ' comment='.$this->mtQuote($p['comment']);
         }
 
-        $res = $this->routerList($routerName,
-            $editId ? '/ppp/secret/set' : '/ppp/secret/add',
-            $editId ? "/ppp secret set numbers={$editId} {$sshBase}" : "/ppp secret add {$sshBase}",
-            $editId ? array_merge(['.id' => $editId], $params) : $params
-        )[$routerName] ?? ['status' => false, 'message' => 'Router not found'];
+        $cmd = $editId ? "/ppp secret set numbers={$editId} {$sshBase}" : "/ppp secret add {$sshBase}";
 
-        if ($res['status'] === false) {
-            return 'Error: '.($res['message'] ?? 'Unknown error');
+        try {
+            $this->singleWrite($routerName, $cmd);
+
+            return 'success';
+        } catch (\Exception $e) {
+            return 'Error: '.$e->getMessage();
         }
-
-        return 'success';
     }
 
     public function deletePppSecret(string $routerName, string $name): string
@@ -1141,9 +1269,9 @@ class MikrotikController extends Controller
         return $this->getItems($routerName, '/ip/hotspot/profile');
     }
 
-    public function getHotspotUsers(string $routerName): array
+    public function getHotspotUsers(string $routerName, bool $bypassCache = false): array
     {
-        return $this->getItems($routerName, '/ip/hotspot/user');
+        return $this->getItems($routerName, '/ip/hotspot/user', $bypassCache);
     }
 
     public function getHotspotUserProfiles(string $routerName): array
@@ -1151,9 +1279,9 @@ class MikrotikController extends Controller
         return $this->getItems($routerName, '/ip/hotspot/user/profile');
     }
 
-    public function getHotspotActiveSessions(string $routerName): array
+    public function getHotspotActiveSessions(string $routerName, bool $bypassCache = true): array
     {
-        return $this->getItems($routerName, '/ip/hotspot/active');
+        return $this->getItems($routerName, '/ip/hotspot/active', $bypassCache);
     }
 
     public function addHotspotUser(string $routerName, array $p, ?string $oldName = null): string
@@ -1493,7 +1621,7 @@ class MikrotikController extends Controller
 
     public function toggleRadiusServer(string $routerName, string $address, bool $enable): string
     {
-        return $this->singleWrite($routerName, '/radius '.($enable ? 'enable' : 'disable')." [find address={$address}]");
+        return $this->singleWrite($routerName, '/radius '.($enable ? 'enable' : 'disable').' [find address='.$this->mtQuote($address).']');
     }
 
     // =========================================================================
@@ -1634,7 +1762,7 @@ class MikrotikController extends Controller
 
     public function removeAddressList(string $routerName, string $list, string $address): string
     {
-        return $this->singleWrite($routerName, "/ip firewall address-list remove [find list=\"{$list}\" address={$address}]");
+        return $this->singleWrite($routerName, '/ip firewall address-list remove [find list='.$this->mtQuote($list).' address='.$this->mtQuote($address).']');
     }
 
     // =========================================================================
@@ -1748,7 +1876,7 @@ class MikrotikController extends Controller
     {
         $e = $enabled ? 'yes' : 'no';
 
-        return $this->singleWrite($routerName, "/interface pptp-server server set enabled={$e} default-profile=\"{$profile}\" authentication={$auth}");
+        return $this->singleWrite($routerName, "/interface pptp-server server set enabled={$e} default-profile=".$this->mtQuote($profile).' authentication='.$this->mtQuote($auth));
     }
 
     public function getSstpStatus(string $routerName): array
@@ -1760,7 +1888,7 @@ class MikrotikController extends Controller
     {
         $e = $enabled ? 'yes' : 'no';
 
-        return $this->singleWrite($routerName, "/interface sstp-server server set enabled={$e} default-profile=\"{$profile}\" port={$port}");
+        return $this->singleWrite($routerName, "/interface sstp-server server set enabled={$e} default-profile=".$this->mtQuote($profile)." port={$port}");
     }
 
     // =========================================================================
@@ -1785,7 +1913,7 @@ class MikrotikController extends Controller
             $res = $this->singleRead(
                 $routerName,
                 '/interface/monitor-traffic',
-                "/interface monitor-traffic \"{$interface}\" once",
+                '/interface monitor-traffic '.$this->mtQuote($interface).' once',
                 ['interface' => $interface, 'once' => ''],
                 false, // suppress automatic checkConnection error flash
                 true  // bypassCache for live traffic
@@ -1871,7 +1999,8 @@ class MikrotikController extends Controller
                 '/log/print',
                 '/log print without-paging',
                 [],
-                false // suppress automatic checkConnection error flash
+                false, // suppress automatic checkConnection error flash
+                true   // bypassCache for live logs
             );
 
             if (is_array($res)) {
@@ -1970,11 +2099,8 @@ class MikrotikController extends Controller
                     'dont-encrypt' => 'yes',
                 ]);
 
-                if (is_string($res) && str_starts_with($res, 'Error:')) {
-                    throw new \Exception(substr($res, 7));
-                }
-                if (is_array($res) && isset($res['!trap'])) {
-                    throw new \Exception($res['!trap'][0]['message'] ?? 'API trap error');
+                if ($trapMsg = $this->extractApiTrapMessage($res)) {
+                    throw new \Exception($trapMsg);
                 }
 
                 sleep(2); // allow flash write to complete
@@ -1990,21 +2116,23 @@ class MikrotikController extends Controller
 
         if (! $backupCreated && $router->ssh_port) {
             try {
-                $saveSsh = $this->getPooledSshService(
+                // Use a dedicated non-pooled SSH session because executePtyCommand switches into PTY mode and writes /quit
+                $saveSsh = new MikrotikSSHService(
                     $router->ip_address,
                     $router->ssh_port,
                     $router->username,
                     $router->password,
-                    5
+                    10
                 );
 
+                $saveCmd = '/system backup save name='.$this->mtQuote($backupName).' dont-encrypt=yes';
                 $rawOutput = $saveSsh->executePtyCommand(
-                    "/system backup save name={$backupName} dont-encrypt=yes",
+                    $saveCmd,
                     6  // wait 6s for flash write
                 );
 
                 $saveOutput = trim(str_replace(
-                    "/system backup save name={$backupName} dont-encrypt=yes",
+                    $saveCmd,
                     '',
                     $rawOutput
                 ));

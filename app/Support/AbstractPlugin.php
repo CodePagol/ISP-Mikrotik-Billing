@@ -183,7 +183,13 @@ abstract class AbstractPlugin implements PluginContract
     public function getLicenseKey(): ?string
     {
         $envKey = 'PLUGIN_LICENSE_' . strtoupper(str_replace('-', '_', $this->getId()));
-        return env($envKey, config('plugins.licenses.' . $this->getId()));
+        $fromConfig = config('plugins.licenses.' . $this->getId());
+        if (! empty($fromConfig)) {
+            return (string) $fromConfig;
+        }
+
+        $fromEnv = env($envKey);
+        return ! empty($fromEnv) ? (string) $fromEnv : null;
     }
 
     /**

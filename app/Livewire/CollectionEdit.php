@@ -120,15 +120,23 @@ class CollectionEdit extends Component
 
     public function calculatePayment()
     {
-        if ($this->info_data) {
-            $this->due_amount = (int) $this->info_data->billing->due_amount - (int) $this->paid_amount;
-        }
-        if ($this->paid_amount > 0) {
-            $this->advance_paid = (int) $this->paid_amount - (int) $this->total_amount;
-            $extra_month = floor(((int) $this->paid_amount + (int) $this->info_data->billing->paid_amount) / (int) ($this->info_data->billing->monthly_rent == 0 || $this->info_data->billing->monthly_rent == null ? 1 : $this->info_data->billing->monthly_rent)); // Discard decimals to get a whole number
+        if (! $this->info_data || ! $this->info_data->billing) {
+            $this->due_amount = 0;
+            $this->expire_date = '';
 
-            $this->expire_date = Carbon::parse($this->info_data->billing->auto_disable_date)
-                ->addMonths($extra_month)
+            return;
+        }
+
+        $paid = is_numeric($this->paid_amount) ? (float) $this->paid_amount : 0.0;
+        $this->due_amount = (float) $this->info_data->billing->due_amount - $paid;
+
+        if ($paid > 0) {
+            $this->advance_paid = $paid - (float) $this->total_amount;
+            $rent = (float) ($this->info_data->billing->monthly_rent ?: 1);
+            $extra_month = (int) floor(($paid + (float) $this->info_data->billing->paid_amount) / $rent);
+
+            $this->expire_date = Carbon::parse($this->info_data->billing->auto_disable_date ?: today())
+                ->addMonthsNoOverflow($extra_month)
                 ->format('Y-m-d');
         } else {
             $this->expire_date = '';
@@ -137,30 +145,60 @@ class CollectionEdit extends Component
 
     public function savePayment()
     {
+        if (abortIfNoAccess(['Super Admin'], ['payment-collection-edit'])) {
+            return;
+        }
+
+        if (! $this->info_data) {
+            flash()->error('Please select a customer first.');
+
+            return;
+        }
+
+        $this->validate([
+            'paid_amount' => 'required|numeric|min:0.01',
+        ]);
+
+        if (! $this->resellerScope()->where('customer_unique_id', $this->info_data->customer_unique_id)->exists()) {
+            flash()->error('Unauthorized customer access.');
+
+            return;
+        }
+
+        $paidAmount = (float) $this->paid_amount;
+
         DB::beginTransaction();
         try {
+            $billing = BillingInfo::where('customer_bill_unique_id', $this->info_data->customer_unique_id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $maxInvoice = CollectionSummary::lockForUpdate()->max('invoice_no');
+            $invoiceNo = $maxInvoice ? ($maxInvoice + 1) : 100001;
+
             CollectionSummary::create([
                 'customer_collection_unique_id' => $this->info_data->customer_unique_id,
                 'collection_date' => Carbon::now(),
-                'collection_amount' => $this->paid_amount,
+                'collection_amount' => $paidAmount,
                 'collected_by' => auth()->user()->email,
                 'payment_status' => 'paid',
+                'invoice_no' => $invoiceNo,
+                'bill_month' => Carbon::now()->format('F Y'),
             ]);
 
-            BillingInfo::where('customer_bill_unique_id', $this->info_data->customer_unique_id)
-                ->update([
-                    'paid_amount' => $this->paid_amount + $this->info_data->billing->paid_amount,
-                    'paid_date' => Carbon::now(),
-                    'due_amount' => $this->due_amount,
-                ]);
+            $billing->update([
+                'paid_amount' => $billing->paid_amount + $paidAmount,
+                'paid_date' => Carbon::now(),
+                'due_amount' => max(0, $billing->due_amount - $paidAmount),
+            ]);
             DB::commit();
             flash('Payment added successfully.')->success();
             $data = [
                 'recipient' => $this->info_data->mobile,
                 'customer_name' => $this->info_data->customer_name,
-                'collection_amount' => $this->paid_amount,
+                'collection_amount' => $paidAmount,
                 'ip_or_user_name' => $this->info_data->pppUser->username ?? '',
-                'due_amount' => $this->due_amount,
+                'due_amount' => max(0, $billing->due_amount),
                 'company_name' => siteUrlSettings('site_name'),
             ];
 
@@ -187,52 +225,78 @@ class CollectionEdit extends Component
         $customer_id = decrypt($value);
         $this->customer_list = '';
         $this->customers = [];
-        $this->info_data = $this->resellerScope()
+        $customer = $this->resellerScope()
             ->where('customer_unique_id', $customer_id)
             ->with([
                 'customerAddress',
                 'billing',
                 'official',
                 'pppUser',
-                // 'collectionSummary' => function ($query) {
-                //     $query->whereMonth('collection_date', Carbon::now()->month)
-                //         ->whereYear('collection_date', Carbon::now()->year);
-                // }
             ])
             ->first();
+
+        if (! $customer || ! $customer->billing) {
+            $this->info_data = [];
+            flash()->error('Customer or billing record not found.');
+
+            return;
+        }
+
+        $this->info_data = $customer;
         $this->collectionSummary = CollectionSummary::where('customer_collection_unique_id', $customer_id)
             ->whereMonth('collection_date', Carbon::now()->month)
             ->whereYear('collection_date', Carbon::now()->year)
             ->get();
 
         $this->total_amount = $this->info_data->billing->due_amount;
-        $this->due_amount = (int) $this->total_amount - (int) $this->paid_amount;
+        $this->due_amount = (float) $this->total_amount - (float) ($this->paid_amount ?: 0);
     }
 
     public function deleteCollection($id)
     {
+        if (abortIfNoAccess(['Super Admin'], ['payment-collection-edit'])) {
+            return;
+        }
+
         $collection = CollectionSummary::find($id);
         if ($collection) {
-            $colleted = $collection->collection_amount;
-
-            $billing = BillingInfo::where('customer_bill_unique_id', $collection->customer_collection_unique_id)->first();
-            if (! $billing) {
-                flash()->error('Billing information not found.');
+            // Enforce reseller ownership (prevent cross-reseller IDOR)
+            if (! $this->resellerScope()->where('customer_unique_id', $collection->customer_collection_unique_id)->exists()) {
+                flash()->error('Unauthorized to delete this collection.');
 
                 return;
             }
 
+            $colleted = $collection->collection_amount;
+
             DB::beginTransaction();
             try {
+                $lockedCollection = CollectionSummary::where('id', $collection->id)->lockForUpdate()->first();
+                if (! $lockedCollection) {
+                    DB::rollBack();
+
+                    return;
+                }
+
+                $billing = BillingInfo::where('customer_bill_unique_id', $lockedCollection->customer_collection_unique_id)
+                    ->lockForUpdate()
+                    ->first();
+                if (! $billing) {
+                    DB::rollBack();
+                    flash()->error('Billing information not found.');
+
+                    return;
+                }
+
                 // Update billing record
                 $billing->update([
-                    'paid_amount' => $billing->paid_amount - $colleted,
+                    'paid_amount' => max(0, $billing->paid_amount - $colleted),
                     'due_amount' => $billing->due_amount + $colleted,
                 ]);
 
                 // Revert Voucher status if it was a voucher payment
-                if ($collection->payment_method === 'voucher' || $collection->payment_type === 'voucher') {
-                    $voucher = Voucher::where('code', $collection->transaction_id)->first();
+                if ($lockedCollection->payment_method === 'voucher' || $lockedCollection->payment_type === 'voucher') {
+                    $voucher = Voucher::where('code', $lockedCollection->transaction_id)->lockForUpdate()->first();
                     if ($voucher) {
                         $voucher->update([
                             'status' => 'unused',
@@ -243,7 +307,7 @@ class CollectionEdit extends Component
                 }
 
                 // Delete the collection record
-                $collection->delete();
+                $lockedCollection->delete();
 
                 DB::commit();
 

@@ -29,11 +29,17 @@ class PluginServiceProvider extends ServiceProvider
 
         // Register plugin console commands
         if ($this->app->runningInConsole()) {
-            $this->commands([
+            $commands = [
                 \App\Console\Commands\PluginInstallCommand::class,
                 \App\Console\Commands\PluginListCommand::class,
                 \App\Console\Commands\PluginMakeCommand::class,
-            ]);
+            ];
+
+            if (class_exists(\App\Console\Commands\PluginGenerateLicenseCommand::class)) {
+                $commands[] = \App\Console\Commands\PluginGenerateLicenseCommand::class;
+            }
+
+            $this->commands($commands);
         }
 
         // Register plugin pages/resources/widgets into the Filament panel

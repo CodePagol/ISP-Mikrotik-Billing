@@ -14,10 +14,12 @@ class ResellerWalletService
     public function credit(Reseller $reseller, float $amount, string $description, string $refType = null, int $refId = null): ResellerWalletTransaction
     {
         return DB::transaction(function () use ($reseller, $amount, $description, $refType, $refId) {
-            $reseller->increment('balance', $amount);
+            $lockedReseller = Reseller::where('id', $reseller->id)->lockForUpdate()->firstOrFail();
+            $lockedReseller->increment('balance', $amount);
+            $reseller->balance = $lockedReseller->balance;
 
             return ResellerWalletTransaction::create([
-                'reseller_id' => $reseller->id,
+                'reseller_id' => $lockedReseller->id,
                 'type' => 'credit',
                 'amount' => $amount,
                 'description' => $description,
@@ -33,15 +35,18 @@ class ResellerWalletService
     public function debit(Reseller $reseller, float $amount, string $description, string $refType = null, int $refId = null): ResellerWalletTransaction
     {
         return DB::transaction(function () use ($reseller, $amount, $description, $refType, $refId) {
-            // Check balance
-            if ($reseller->balance < $amount) {
-                throw new \Exception("Insufficient wallet balance. Available: BDT {$reseller->balance}");
+            $lockedReseller = Reseller::where('id', $reseller->id)->lockForUpdate()->firstOrFail();
+
+            // Check balance safely inside row lock
+            if ($lockedReseller->balance < $amount) {
+                throw new \Exception("Insufficient wallet balance. Available: BDT {$lockedReseller->balance}");
             }
 
-            $reseller->decrement('balance', $amount);
+            $lockedReseller->decrement('balance', $amount);
+            $reseller->balance = $lockedReseller->balance;
 
             return ResellerWalletTransaction::create([
-                'reseller_id' => $reseller->id,
+                'reseller_id' => $lockedReseller->id,
                 'type' => 'debit',
                 'amount' => $amount,
                 'description' => $description,

@@ -46,23 +46,6 @@
             </div>
         </div>
 
-        {{-- Flash Alerts --}}
-        @if ($successMessage)
-            <div class="alert alert-success alert-dismissible fade show rounded-4 shadow-sm border-0 d-flex align-items-center gap-2 mb-4" role="alert">
-                <i class="bi bi-check-circle-fill fs-5 text-success"></i>
-                <div class="flex-grow-1">{{ $successMessage }}</div>
-                <button type="button" class="btn-close" wire:click="$set('successMessage', null)"></button>
-            </div>
-        @endif
-
-        @if ($errorMessage)
-            <div class="alert alert-danger alert-dismissible fade show rounded-4 shadow-sm border-0 d-flex align-items-center gap-2 mb-4" role="alert">
-                <i class="bi bi-exclamation-triangle-fill fs-5 text-danger"></i>
-                <div class="flex-grow-1">{{ $errorMessage }}</div>
-                <button type="button" class="btn-close" wire:click="$set('errorMessage', null)"></button>
-            </div>
-        @endif
-
         {{-- Console Output Viewer (for Git / Composer commands) --}}
         @if ($consoleOutput)
             <div class="card border-0 shadow-sm rounded-4 mb-4 bg-dark text-light overflow-hidden">
@@ -167,12 +150,18 @@
                                                 <i class="bi bi-check-circle-fill me-1"></i> {{ __('Free') }}
                                             </span>
                                         @elseif ($plugin['license_valid'])
-                                            <span class="badge bg-success text-white rounded-pill px-2.5 py-1" style="font-size: 0.7rem;">
-                                                <i class="bi bi-patch-check-fill me-1"></i> {{ __('Licensed') }}
+                                            @php
+                                                $licPayload = $plugin['license_info']['payload'] ?? [];
+                                                $licDomain  = $licPayload['domain'] ?? ($plugin['license_info']['domain'] ?? '');
+                                                $licExpiry  = !empty($licPayload['expires_at']) ? date('d M Y', (int) $licPayload['expires_at']) : __('Lifetime');
+                                                $licTooltip = trim(($licDomain ? "Domain: {$licDomain} • " : '') . "Expires: {$licExpiry}");
+                                            @endphp
+                                            <span class="badge bg-success text-white rounded-pill px-2.5 py-1" style="font-size: 0.7rem;" title="{{ $licTooltip }}">
+                                                <i class="bi bi-patch-check-fill me-1"></i> {{ __('Verified') }}
                                             </span>
                                         @else
-                                            <span class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill px-2.5 py-1" style="font-size: 0.7rem;">
-                                                <i class="bi bi-shield-x me-1"></i> {{ __('Invalid Key') }}
+                                            <span class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill px-2.5 py-1" style="font-size: 0.7rem;" title="{{ $plugin['license_info']['reason'] ?? __('License key missing or invalid') }}">
+                                                <i class="bi bi-shield-x me-1"></i> {{ empty($plugin['license_key']) ? __('Unverified') : __('Invalid Key') }}
                                             </span>
                                         @endif
                                     </div>
@@ -225,8 +214,8 @@
 
                                             @if ($plugin['requires_license'])
                                                 <button wire:click="openLicenseModal('{{ $plugin['id'] }}')" 
-                                                    class="btn btn-sm btn-outline-warning rounded-3 px-2 py-1" style="font-size: 0.78rem;">
-                                                    <i class="bi bi-key-fill"></i> {{ __('License') }}
+                                                    class="btn btn-sm {{ $plugin['license_valid'] ? 'btn-outline-success' : 'btn-outline-warning' }} rounded-3 px-2 py-1" style="font-size: 0.78rem;">
+                                                    <i class="bi {{ $plugin['license_valid'] ? 'bi-patch-check-fill' : 'bi-key-fill' }}"></i> {{ $plugin['license_valid'] ? __('Verified') : __('License') }}
                                                 </button>
                                             @endif
                                         </div>
@@ -372,7 +361,7 @@
                                     @endif
 
                                     {{-- Action Footer --}}
-                                    <div class="pt-3 border-top mt-auto d-flex align-items-center justify-content-between gap-2">
+                                    <div class="pt-3 border-top mt-auto d-flex flex-wrap align-items-center justify-content-between gap-2">
                                         <div>
                                             @if ($item['is_free'] ?? true)
                                                 <span class="badge bg-success-subtle text-success border border-success-subtle px-2 py-1">
@@ -380,12 +369,12 @@
                                                 </span>
                                             @else
                                                 <span class="badge bg-warning-subtle text-warning border border-warning-subtle px-2 py-1">
-                                                    {{ __('Premium') }}
+                                                    <i class="bi bi-gem me-1"></i>{{ $item['price'] ?? __('Premium') }}
                                                 </span>
                                             @endif
                                         </div>
 
-                                        <div>
+                                        <div class="d-flex align-items-center gap-1">
                                             @if ($isInstalled)
                                                 @if ($updateAvailable)
                                                     <button wire:click="openPluginChangelog('{{ $slug }}')" 
@@ -397,6 +386,17 @@
                                                         <i class="bi bi-check-circle-fill me-1"></i> {{ __('Installed') }}
                                                     </span>
                                                 @endif
+                                            @elseif (!($item['is_free'] ?? true))
+                                                @if (!empty($item['purchase_url']))
+                                                    <a href="{{ $item['purchase_url'] }}" target="_blank" rel="noopener"
+                                                       class="btn btn-sm btn-outline-warning rounded-pill px-2 fw-semibold">
+                                                        <i class="bi bi-cart me-1"></i>{{ __('Buy') }}
+                                                    </a>
+                                                @endif
+                                                <button wire:click="openPremiumInstallModal('{{ $slug }}')"
+                                                        class="btn btn-sm btn-warning text-dark rounded-pill px-3 shadow-sm fw-semibold">
+                                                    <i class="bi bi-key-fill me-1"></i> {{ __('Activate & Install') }}
+                                                </button>
                                             @else
                                                 <button wire:click="installFromMarketplace('{{ $slug }}')" 
                                                         wire:loading.attr="disabled"
@@ -779,6 +779,117 @@ Hooks::filter('customer.table.columns', function($columns) {<br>
                             </div>
                         </div>
                     </div>
+                </div>
+            </div>
+        @endif
+
+        {{-- ══════════════════════════════════════════════════════════════════ --}}
+        {{-- MODAL: PREMIUM PLUGIN ACTIVATION & AUTO-DOWNLOAD                   --}}
+        {{-- ══════════════════════════════════════════════════════════════════ --}}
+        @if ($showPremiumInstallModal && $premiumPluginTarget)
+            <div class="modal fade show d-block" style="background: rgba(15, 23, 42, 0.65); z-index: 1060;" tabindex="-1">
+                <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+                    <form wire:submit.prevent="installPremiumPlugin" class="modal-content border-0 rounded-4 shadow-lg overflow-hidden d-flex flex-column" style="max-height: calc(100vh - 2rem); max-height: calc(100dvh - 2rem);">
+                        <div class="modal-header border-bottom bg-light py-3 px-4 flex-shrink-0">
+                            <div>
+                                <h5 class="modal-title fw-bold text-dark mb-0 d-flex align-items-center gap-2">
+                                    <i class="bi bi-gem text-warning"></i>
+                                    {{ __('Activate & Install Premium Plugin') }}
+                                </h5>
+                                <small class="text-muted">
+                                    {{ $premiumPluginTarget['name'] ?? '' }} v{{ $premiumPluginTarget['version'] ?? '1.0.0' }}
+                                </small>
+                            </div>
+                            <button type="button" class="btn-close" wire:click="closePremiumInstallModal"></button>
+                        </div>
+
+                        <div class="modal-body p-4 overflow-y-auto flex-grow-1" style="min-height: 0;">
+                            <div class="alert alert-warning border-0 rounded-3 small mb-3">
+                                <i class="bi bi-shield-lock-fill me-1"></i>
+                                {{ __('This plugin is cryptographically domain-locked to:') }}
+                                <strong class="font-monospace">{{ app(\App\Services\PluginLicenseService::class)->getCurrentDomain() }}</strong>.
+                                {{ __('Copying the plugin files to another domain will not work.') }}
+                            </div>
+
+                            {{-- Auth Mode Switcher --}}
+                            <div class="btn-group w-100 mb-3" role="group">
+                                <button type="button"
+                                        wire:click="$set('premiumAuthMode', 'credentials')"
+                                        class="btn btn-sm {{ $premiumAuthMode === 'credentials' ? 'btn-warning text-dark fw-semibold' : 'btn-outline-secondary' }}">
+                                    <i class="bi bi-person-lock me-1"></i>{{ __('Email & Password') }}
+                                </button>
+                                <button type="button"
+                                        wire:click="$set('premiumAuthMode', 'license_key')"
+                                        class="btn btn-sm {{ $premiumAuthMode === 'license_key' ? 'btn-warning text-dark fw-semibold' : 'btn-outline-secondary' }}">
+                                    <i class="bi bi-key-fill me-1"></i>{{ __('License Key / GitHub') }}
+                                </button>
+                            </div>
+
+                            @if ($premiumAuthMode === 'credentials')
+                                <div class="mb-3">
+                                    <label class="form-label small fw-semibold text-dark">{{ __('Registered Buyer Email') }} <span class="text-danger">*</span></label>
+                                    <input type="email" wire:model="premiumEmail" class="form-control rounded-3" placeholder="buyer@yourisp.com" required>
+                                    @error('premiumEmail') <span class="text-danger small">{{ $message }}</span> @enderror
+                                </div>
+
+                                <div class="mb-2">
+                                    <label class="form-label small fw-semibold text-dark">{{ __('Account Password') }} <span class="text-danger">*</span></label>
+                                    <input type="password" wire:model="premiumPassword" class="form-control rounded-3" placeholder="••••••••" required>
+                                    @error('premiumPassword') <span class="text-danger small">{{ $message }}</span> @enderror
+                                    <small class="text-muted d-block mt-1">
+                                        {{ __('Your password is never saved locally — only a signed domain-locked license key is stored in .env.') }}
+                                    </small>
+                                </div>
+                            @else
+                                <div class="mb-3">
+                                    <label class="form-label small fw-semibold text-dark">{{ __('Registered Buyer Email') }} <span class="text-muted fw-normal">({{ __('Optional') }})</span></label>
+                                    <input type="email" wire:model="premiumEmail" class="form-control rounded-3" placeholder="buyer@yourisp.com">
+                                    @error('premiumEmail') <span class="text-danger small">{{ $message }}</span> @enderror
+                                </div>
+
+                                <div class="mb-3">
+                                    <label class="form-label small fw-semibold text-dark">{{ __('Domain-Locked License Key') }} <span class="text-danger">*</span></label>
+                                    <textarea wire:model="premiumLicenseKey" rows="3" class="form-control rounded-3 font-monospace small" placeholder="CP-OLTMANAGER-xxxx.yyyy" required></textarea>
+                                    @error('premiumLicenseKey') <span class="text-danger small">{{ $message }}</span> @enderror
+                                </div>
+
+                                <div class="mb-2">
+                                    <label class="form-label small fw-semibold text-dark">
+                                        {{ __('Private Repo Access Token / GitHub PAT') }}
+                                        <span class="text-muted fw-normal">({{ __('Optional') }})</span>
+                                    </label>
+                                    <input type="password" wire:model="premiumAccessToken" class="form-control rounded-3 font-monospace" placeholder="ghp_xxxxxxxxxxxx">
+                                    <small class="text-muted d-block mt-1">
+                                        {{ __('Provide a GitHub token to download directly from the private GitHub repository without any external license server.') }}
+                                    </small>
+                                </div>
+                            @endif
+                        </div>
+
+                        <div class="modal-footer border-top bg-light py-3 px-4 flex-shrink-0 d-flex justify-content-between">
+                            @if (!empty($premiumPluginTarget['purchase_url']))
+                                <a href="{{ $premiumPluginTarget['purchase_url'] }}" target="_blank" rel="noopener" class="btn btn-sm btn-link text-muted text-decoration-none p-0">
+                                    <i class="bi bi-cart me-1"></i>{{ __('Need a license?') }}
+                                </a>
+                            @else
+                                <div></div>
+                            @endif
+
+                            <div class="d-flex gap-2">
+                                <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill px-3" wire:click="closePremiumInstallModal">
+                                    {{ __('Cancel') }}
+                                </button>
+                                <button type="submit" class="btn btn-sm btn-warning text-dark rounded-pill px-4 fw-semibold shadow-sm" wire:loading.attr="disabled">
+                                    <span wire:loading.remove wire:target="installPremiumPlugin">
+                                        <i class="bi bi-cloud-arrow-down-fill me-1"></i> {{ __('Verify & Install') }}
+                                    </span>
+                                    <span wire:loading wire:target="installPremiumPlugin">
+                                        <span class="spinner-border spinner-border-sm me-1"></span> {{ __('Activating...') }}
+                                    </span>
+                                </button>
+                            </div>
+                        </div>
+                    </form>
                 </div>
             </div>
         @endif

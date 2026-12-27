@@ -28,4 +28,9 @@ yarn-error.log
 *.sql
 
 # Standalone Plugin Repositories
-/plugins/inventory-manager
+/plugins/*
+!/plugins/.gitkeep
+/tests/Feature/OltManagerPluginTest.php
+
+# Vendor-only local tools
+/app/Console/Commands/PluginGenerateLicenseCommand.php

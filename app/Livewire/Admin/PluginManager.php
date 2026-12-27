@@ -27,6 +27,15 @@ class PluginManager extends Component
     public string $marketplaceCategory = 'all';
     public ?string $installingPluginId = null;
 
+    // Premium Marketplace Activation & Auto-Download Modal state
+    public bool $showPremiumInstallModal = false;
+    public ?array $premiumPluginTarget = null;
+    public string $premiumAuthMode = 'credentials'; // 'credentials' | 'license_key'
+    public string $premiumEmail = '';
+    public string $premiumPassword = '';
+    public string $premiumLicenseKey = '';
+    public string $premiumAccessToken = '';
+
     // 1. Upload ZIP state
     public $zipFile = null;
     public string $uploadLicenseKey = '';
@@ -46,35 +55,49 @@ class PluginManager extends Component
     public string $selectedPluginSlug = '';
     public string $licenseKeyInput = '';
 
-    // Status notifications
-    public ?string $successMessage = null;
-    public ?string $errorMessage = null;
-
     // Update & Changelog Engine state
     public array $coreUpdateInfo = [];
     public bool $showChangelogModal = false;
     public ?array $activeChangelog = null;
     public bool $isApplyingUpdate = false;
 
+    protected function authorizePluginAction(bool $requireSuperAdmin = false): void
+    {
+        $user = auth()->user();
+        if (! $user) {
+            abort(403, 'Unauthorized access to Plugin Manager.');
+        }
+
+        if ($requireSuperAdmin) {
+            if (! $user->hasRole('Super Admin')) {
+                abort(403, 'Super Admin role is required for this action.');
+            }
+
+            return;
+        }
+
+        if (! hasAccess(['Super Admin'], ['plugin-manager', 'site-setup'])) {
+            abort(403, 'Unauthorized access to Plugin Manager.');
+        }
+    }
+
     public function mount(): void
     {
-        if (! hasAccess(['Super Admin'], ['plugin-manager', 'site-setup'])) {
-            if (! auth()->user()->hasRole('Super Admin') && ! auth()->user()->can('site-setup')) {
-                abort(403, 'Unauthorized access to Plugin Manager.');
-            }
-        }
+        $this->authorizePluginAction();
 
         $this->checkUpdates(false);
     }
 
     public function checkUpdates(bool $force = true): void
     {
+        $this->authorizePluginAction();
+
         $updateService = app(UpdateManagerService::class);
         $this->coreUpdateInfo = $updateService->checkCoreUpdate($force);
         $updateService->checkAllPluginsUpdate($force);
 
         if ($force) {
-            $this->successMessage = __('Checked for updates successfully.');
+            flash()->success(__('Checked for updates successfully.'));
         }
     }
 
@@ -93,6 +116,17 @@ class PluginManager extends Component
 
             $requiresLicense = $plugin->requiresLicense();
             $licenseValid = $manager->validateLicense($plugin);
+            $licenseInfo = null;
+            if ($requiresLicense) {
+                $publicKey = config($slug . '.public_key');
+                if (! empty($publicKey)) {
+                    $licenseInfo = app(\App\Services\PluginLicenseService::class)->verifySignedKey(
+                        $plugin->getLicenseKey(),
+                        $slug,
+                        (string) $publicKey
+                    );
+                }
+            }
             $updateInfo = $updateService->checkPluginUpdate($slug);
 
             $plugins[] = [
@@ -104,6 +138,7 @@ class PluginManager extends Component
                 'author_url'       => $meta['author_url'] ?? null,
                 'requires_license' => $requiresLicense,
                 'license_valid'    => $licenseValid,
+                'license_info'     => $licenseInfo,
                 'license_key'      => $plugin->getLicenseKey(),
                 'has_migrations'   => is_dir(base_path("plugins/{$slug}/database/migrations")),
                 'has_views'        => ! empty($plugin->getViewNamespaces()),
@@ -194,12 +229,178 @@ class PluginManager extends Component
     public function refreshMarketplace(): void
     {
         Cache::forget('marketplace_catalog_feed');
-        $this->successMessage = __('Marketplace catalog refreshed successfully.');
+        flash()->success(__('Marketplace catalog refreshed successfully.'));
+    }
+
+    public function openPremiumInstallModal(string $pluginId): void
+    {
+        $this->authorizePluginAction(true);
+
+        $target = null;
+        foreach ($this->marketplacePlugins as $item) {
+            if (($item['id'] ?? '') === $pluginId) {
+                $target = $item;
+                break;
+            }
+        }
+
+        if (! $target) {
+            flash()->error("Plugin [{$pluginId}] not found in marketplace catalog.");
+            return;
+        }
+
+        $this->premiumPluginTarget = $target;
+        $this->premiumAuthMode = 'credentials';
+        $this->premiumEmail = auth()->user()?->email ?? '';
+        $this->premiumPassword = '';
+        $this->premiumLicenseKey = '';
+        $this->premiumAccessToken = '';
+        $this->showPremiumInstallModal = true;
+    }
+
+    public function closePremiumInstallModal(): void
+    {
+        $this->showPremiumInstallModal = false;
+        $this->premiumPluginTarget = null;
+        $this->premiumAuthMode = 'credentials';
+        $this->premiumEmail = '';
+        $this->premiumPassword = '';
+        $this->premiumLicenseKey = '';
+        $this->premiumAccessToken = '';
+    }
+
+    public function installPremiumPlugin(): void
+    {
+        $this->authorizePluginAction(true);
+
+        if ($this->premiumAuthMode === 'credentials') {
+            $this->validate([
+                'premiumEmail'    => 'required|email',
+                'premiumPassword' => 'required|string|min:4',
+            ]);
+        } else {
+            $this->validate([
+                'premiumLicenseKey'  => 'required|string|min:10',
+                'premiumEmail'       => 'nullable|email',
+                'premiumAccessToken' => 'nullable|string',
+            ]);
+        }
+
+        if (empty($this->premiumPluginTarget)) {
+            flash()->error('No premium plugin selected.');
+            return;
+        }
+
+        $target      = $this->premiumPluginTarget;
+        $pluginId    = $target['id'] ?? '';
+        $pluginName  = $target['name'] ?? $pluginId;
+        $downloadUrl = $target['download_url'] ?? '';
+        $endpoint    = config('services.marketplace.license_download_url') ?: ($target['license_download_endpoint'] ?? '');
+        $licenseKey  = trim($this->premiumLicenseKey);
+        $email       = trim($this->premiumEmail);
+        $accessToken = trim($this->premiumAccessToken);
+        $domain      = app(\App\Services\PluginLicenseService::class)->getCurrentDomain();
+
+        $this->installingPluginId = $pluginId;
+
+        try {
+            $tempZip = storage_path('app/temp-plugins/' . uniqid('premium_') . '.zip');
+            if (! is_dir(dirname($tempZip))) {
+                mkdir(dirname($tempZip), 0755, true);
+            }
+
+            if ($this->premiumAuthMode === 'credentials') {
+                // Email + Password activation via License Server / Cloudflare Worker
+                if (empty($endpoint)) {
+                    flash()->error('No license activation server configured. Set MARKETPLACE_LICENSE_DOWNLOAD_URL in .env or switch to License Key / GitHub mode.');
+                    return;
+                }
+
+                $response = Http::timeout(180)->withHeaders([
+                    'User-Agent' => 'ISP-Mikrotik-Billing-Premium-Installer',
+                ])->post($endpoint, [
+                    'plugin'   => $pluginId,
+                    'email'    => $email,
+                    'password' => $this->premiumPassword,
+                    'domain'   => $domain,
+                    'version'  => $target['version'] ?? '1.0.0',
+                ]);
+            } elseif (! empty($accessToken)) {
+                // Direct download from private GitHub repository release/archive using PAT
+                if (empty($downloadUrl)) {
+                    flash()->error("Download URL is missing for plugin [{$pluginId}].");
+                    return;
+                }
+
+                $response = Http::timeout(180)->withHeaders([
+                    'User-Agent'    => 'ISP-Mikrotik-Billing-Premium-Installer',
+                    'Authorization' => 'Bearer ' . $accessToken,
+                    'Accept'        => 'application/octet-stream, application/vnd.github+json',
+                ])->get($downloadUrl);
+            } else {
+                // Download via vendor license server endpoint using license key
+                if (empty($endpoint)) {
+                    flash()->error('No license download server configured for this plugin. Please enter a Private Repository Token or upload the ZIP manually.');
+                    return;
+                }
+
+                $response = Http::timeout(180)->withHeaders([
+                    'User-Agent' => 'ISP-Mikrotik-Billing-Premium-Installer',
+                ])->post($endpoint, [
+                    'plugin'      => $pluginId,
+                    'email'       => $email,
+                    'license_key' => $licenseKey,
+                    'domain'      => $domain,
+                    'version'     => $target['version'] ?? '1.0.0',
+                ]);
+            }
+
+            if (! $response->successful()) {
+                $serverMsg = $response->json('message') ?? $response->json('error') ?? ("HTTP " . $response->status());
+                flash()->error("Premium activation/download failed: {$serverMsg}");
+                return;
+            }
+
+            $body = $response->body();
+            // Verify response is actually a ZIP archive (magic bytes PK)
+            if (strlen($body) < 100 || ! str_starts_with($body, 'PK')) {
+                flash()->error('Invalid package received from server. Verify your email, password, license key, or access token.');
+                return;
+            }
+
+            // Use auto-issued domain-locked license key from header if returned (never store password)
+            $issuedKey = trim((string) $response->header('X-License-Key'));
+            $keyToStore = $issuedKey !== '' ? $issuedKey : $licenseKey;
+
+            file_put_contents($tempZip, $body);
+
+            [$success, $message] = $this->extractAndInstallZip($tempZip, $keyToStore ?: null);
+
+            if (file_exists($tempZip)) {
+                @unlink($tempZip);
+            }
+
+            if ($success) {
+                Cache::forget('marketplace_catalog_feed');
+                flash()->success("Premium plugin [{$pluginName}] activated and installed successfully for domain [{$domain}]!");
+                $this->closePremiumInstallModal();
+                $this->activeTab = 'installed';
+            } else {
+                flash()->error($message);
+            }
+        } catch (\Throwable $e) {
+            Log::error("[PluginManager] Premium plugin installation error [{$pluginId}]: {$e->getMessage()}");
+            flash()->error("Premium installation failed: " . $e->getMessage());
+        } finally {
+            $this->premiumPassword = '';
+            $this->installingPluginId = null;
+        }
     }
 
     public function installFromMarketplace(string $pluginId): void
     {
-        $this->resetMessages();
+        $this->authorizePluginAction(true);
+
         $this->installingPluginId = $pluginId;
 
         $target = null;
@@ -211,14 +412,14 @@ class PluginManager extends Component
         }
 
         if (! $target) {
-            $this->errorMessage = "Plugin [{$pluginId}] not found in marketplace catalog.";
+            flash()->error("Plugin [{$pluginId}] not found in marketplace catalog.");
             $this->installingPluginId = null;
             return;
         }
 
         $downloadUrl = $target['download_url'] ?? null;
         if (empty($downloadUrl)) {
-            $this->errorMessage = "Direct download URL not available for plugin [{$pluginId}].";
+            flash()->error("Direct download URL not available for plugin [{$pluginId}].");
             $this->installingPluginId = null;
             return;
         }
@@ -235,7 +436,7 @@ class PluginManager extends Component
             ])->get($downloadUrl);
 
             if (! $response->successful()) {
-                $this->errorMessage = "Failed to download plugin package: HTTP " . $response->status();
+                flash()->error("Failed to download plugin package: HTTP " . $response->status());
                 $this->installingPluginId = null;
                 return;
             }
@@ -252,13 +453,13 @@ class PluginManager extends Component
             if ($success) {
                 Cache::forget('marketplace_catalog_feed');
                 $pluginName = $target['name'] ?? $pluginId;
-                $this->successMessage = "Plugin [{$pluginName}] installed and activated successfully from Marketplace!";
+                flash()->success("Plugin [{$pluginName}] installed and activated successfully from Marketplace!");
             } else {
-                $this->errorMessage = $message;
+                flash()->error($message);
             }
         } catch (\Throwable $e) {
             Log::error("[PluginManager] Marketplace installation error [{$pluginId}]: {$e->getMessage()}");
-            $this->errorMessage = "Installation failed: " . $e->getMessage();
+            flash()->error("Installation failed: " . $e->getMessage());
         } finally {
             $this->installingPluginId = null;
         }
@@ -269,21 +470,21 @@ class PluginManager extends Component
     // ──────────────────────────────────────────────────────────────────────────
     public function installZip(): void
     {
+        $this->authorizePluginAction(true);
+
         $this->validate([
             'zipFile' => 'required|file|mimes:zip|max:20480',
         ]);
-
-        $this->resetMessages();
 
         $realPath = $this->zipFile->getRealPath();
         [$success, $message] = $this->extractAndInstallZip($realPath, $this->uploadLicenseKey ?: null);
 
         if ($success) {
-            $this->successMessage = $message;
+            flash()->success($message);
             $this->reset(['zipFile', 'uploadLicenseKey']);
             $this->activeTab = 'installed';
         } else {
-            $this->errorMessage = $message;
+            flash()->error($message);
         }
     }
 
@@ -292,24 +493,25 @@ class PluginManager extends Component
     // ──────────────────────────────────────────────────────────────────────────
     public function installFromGit(): void
     {
+        $this->authorizePluginAction(true);
+
         $this->validate([
             'gitUrl' => 'required|string',
         ]);
 
-        $this->resetMessages();
         $this->consoleOutput = null;
 
         $url = trim($this->gitUrl);
 
         // Basic security check on URL to prevent command injection
         if (! preg_match('/^(https?:\/\/|git@)[\w\.\-\/@:]+(\.git)?$/', $url)) {
-            $this->errorMessage = 'Invalid Git URL format. Must be a valid HTTP(S) or Git repository URL.';
+            flash()->error('Invalid Git URL format. Must be a valid HTTP(S) or Git repository URL.');
             return;
         }
 
         $branch = trim($this->gitBranch);
         if ($branch && ! preg_match('/^[a-zA-Z0-9_\-\.\/]+$/', $branch)) {
-            $this->errorMessage = 'Invalid branch name.';
+            flash()->error('Invalid branch name.');
             return;
         }
 
@@ -326,7 +528,7 @@ class PluginManager extends Component
         $this->consoleOutput = $output;
 
         if (! $result->successful() || ! is_dir($tempDir)) {
-            $this->errorMessage = "Git clone failed: " . ($output ?: 'Unknown error. Check Git URL and permissions.');
+            flash()->error("Git clone failed: " . ($output ?: 'Unknown error. Check Git URL and permissions.'));
             File::deleteDirectory($tempDir);
             return;
         }
@@ -337,14 +539,14 @@ class PluginManager extends Component
 
         if (! $hasPlugin || ! $hasMeta) {
             File::deleteDirectory($tempDir);
-            $this->errorMessage = 'Invalid plugin repository! The repository root must contain both "Plugin.php" and "plugin.json".';
+            flash()->error('Invalid plugin repository! The repository root must contain both "Plugin.php" and "plugin.json".');
             return;
         }
 
         $meta = json_decode(file_get_contents($tempDir . '/plugin.json'), true);
         if (empty($meta['id'])) {
             File::deleteDirectory($tempDir);
-            $this->errorMessage = 'plugin.json is missing the required "id" field.';
+            flash()->error('plugin.json is missing the required "id" field.');
             return;
         }
 
@@ -379,7 +581,7 @@ class PluginManager extends Component
         $pluginName    = $meta['name'] ?? $slug;
         $pluginVersion = $meta['version'] ?? '1.0.0';
 
-        $this->successMessage = "Plugin [{$pluginName}] v{$pluginVersion} successfully cloned and installed from Git!";
+        flash()->success("Plugin [{$pluginName}] v{$pluginVersion} successfully cloned and installed from Git!");
         $this->reset(['gitUrl', 'gitBranch', 'gitLicenseKey']);
         $this->activeTab = 'installed';
     }
@@ -389,18 +591,19 @@ class PluginManager extends Component
     // ──────────────────────────────────────────────────────────────────────────
     public function installFromComposer(): void
     {
+        $this->authorizePluginAction(true);
+
         $this->validate([
             'composerPackage' => 'required|string',
         ]);
 
-        $this->resetMessages();
         $this->consoleOutput = null;
 
         $package = trim($this->composerPackage);
 
         // Validate package name (vendor/package or vendor/package:^1.0)
         if (! preg_match('/^[a-z0-9\-_.]+\/[a-z0-9\-_.]+(:\S+)?$/i', $package)) {
-            $this->errorMessage = 'Invalid Composer package format. Example: vendor/package or vendor/package:^1.0';
+            flash()->error('Invalid Composer package format. Example: vendor/package or vendor/package:^1.0');
             return;
         }
 
@@ -411,11 +614,11 @@ class PluginManager extends Component
         $this->consoleOutput = $output;
 
         if ($result->successful()) {
-            $this->successMessage = "Composer package [{$package}] installed successfully!";
+            flash()->success("Composer package [{$package}] installed successfully!");
             $this->reset(['composerPackage']);
             $this->activeTab = 'installed';
         } else {
-            $this->errorMessage = "Composer require failed. Please check the console output below.";
+            flash()->error("Composer require failed. Please check the console output below.");
         }
     }
 
@@ -424,12 +627,13 @@ class PluginManager extends Component
     // ──────────────────────────────────────────────────────────────────────────
     public function pullGitUpdate(string $slug): void
     {
-        $this->resetMessages();
+        $this->authorizePluginAction(true);
+
         $this->consoleOutput = null;
 
         $dir = base_path("plugins/{$slug}");
         if (! is_dir($dir . '/.git')) {
-            $this->errorMessage = "Plugin [{$slug}] is not a Git repository.";
+            flash()->error("Plugin [{$slug}] is not a Git repository.");
             return;
         }
 
@@ -445,9 +649,9 @@ class PluginManager extends Component
                     '--force' => true,
                 ]);
             }
-            $this->successMessage = "Git update completed for [{$slug}]: " . trim($output);
+            flash()->success("Git update completed for [{$slug}]: " . trim($output));
         } else {
-            $this->errorMessage = "Git pull failed: " . trim($output);
+            flash()->error("Git pull failed: " . trim($output));
         }
     }
 
@@ -506,11 +710,12 @@ class PluginManager extends Component
 
     public function applyUpdate(): void
     {
+        $this->authorizePluginAction(true);
+
         if (empty($this->activeChangelog)) {
             return;
         }
 
-        $this->resetMessages();
         $this->isApplyingUpdate = true;
         $updateService = app(UpdateManagerService::class);
 
@@ -519,10 +724,10 @@ class PluginManager extends Component
             $this->consoleOutput = $result['output'] ?? '';
 
             if ($result['success']) {
-                $this->successMessage = $result['message'];
+                flash()->success($result['message']);
                 $this->checkUpdates(true);
             } else {
-                $this->errorMessage = $result['message'];
+                flash()->error($result['message']);
             }
         } elseif ($this->activeChangelog['type'] === 'plugin') {
             $slug = $this->activeChangelog['slug'];
@@ -530,10 +735,10 @@ class PluginManager extends Component
             $this->consoleOutput = $result['output'] ?? '';
 
             if ($result['success']) {
-                $this->successMessage = $result['message'];
+                flash()->success($result['message']);
                 $this->checkUpdates(true);
             } else {
-                $this->errorMessage = $result['message'];
+                flash()->error($result['message']);
             }
         }
 
@@ -545,6 +750,8 @@ class PluginManager extends Component
     // ──────────────────────────────────────────────────────────────────────────
     public function openLicenseModal(string $slug): void
     {
+        $this->authorizePluginAction();
+
         $this->selectedPluginSlug = $slug;
         $manager = app(PluginManagerService::class);
         $plugin  = $manager->get($slug);
@@ -553,27 +760,44 @@ class PluginManager extends Component
 
     public function saveLicenseKey(): void
     {
+        $this->authorizePluginAction();
+
         if (empty($this->selectedPluginSlug)) {
             return;
         }
 
-        $key = trim($this->licenseKeyInput);
-        $this->storeLicenseKey($this->selectedPluginSlug, $key);
+        $slug = $this->selectedPluginSlug;
+        $key  = trim($this->licenseKeyInput);
+        $this->storeLicenseKey($slug, $key);
 
-        cache()->forget('plugin_license_' . $this->selectedPluginSlug . '_' . md5($key));
+        cache()->forget('plugin_license_' . $slug . '_' . md5($key));
 
-        $this->successMessage = "License key for [{$this->selectedPluginSlug}] saved successfully.";
+        $manager = app(PluginManagerService::class);
+        $plugin  = $manager->get($slug);
+
+        if ($plugin && $manager->validateLicense($plugin)) {
+            flash()->success("License key for [{$slug}] verified and activated!");
+        } else {
+            $publicKey = config($slug . '.public_key');
+            $reason = 'Invalid license key.';
+            if (! empty($publicKey)) {
+                $check = app(\App\Services\PluginLicenseService::class)->verifySignedKey($key, $slug, (string) $publicKey);
+                $reason = $check['reason'] ?? $reason;
+            }
+            flash()->error("License saved, but verification failed for [{$slug}]: {$reason}");
+        }
+
         $this->selectedPluginSlug = '';
         $this->licenseKeyInput = '';
     }
 
     public function runMigrations(string $slug): void
     {
-        $this->resetMessages();
+        $this->authorizePluginAction(true);
 
         $path = "plugins/{$slug}/database/migrations";
         if (! is_dir(base_path($path))) {
-            $this->errorMessage = "No database migrations found for [{$slug}].";
+            flash()->error("No database migrations found for [{$slug}].");
             return;
         }
 
@@ -583,15 +807,15 @@ class PluginManager extends Component
                 '--force' => true,
             ]);
             $output = trim(Artisan::output());
-            $this->successMessage = "Migrations for [{$slug}] completed: " . ($output ?: 'Nothing to migrate.');
+            flash()->success("Migrations for [{$slug}] completed: " . ($output ?: 'Nothing to migrate.'));
         } catch (\Throwable $e) {
-            $this->errorMessage = "Migration failed: " . $e->getMessage();
+            flash()->error("Migration failed: " . $e->getMessage());
         }
     }
 
     public function uninstallPlugin(string $slug): void
     {
-        $this->resetMessages();
+        $this->authorizePluginAction(true);
 
         /** @var PluginManagerService $manager */
         $manager = app(PluginManagerService::class);
@@ -608,9 +832,9 @@ class PluginManager extends Component
         $dir = base_path("plugins/{$slug}");
         if (is_dir($dir)) {
             File::deleteDirectory($dir);
-            $this->successMessage = "Plugin [{$slug}] has been removed successfully.";
+            flash()->success("Plugin [{$slug}] has been removed successfully.");
         } else {
-            $this->errorMessage = "Plugin directory for [{$slug}] not found.";
+            flash()->error("Plugin directory for [{$slug}] not found.");
         }
     }
 
@@ -728,22 +952,30 @@ class PluginManager extends Component
             return;
         }
 
+        // Strip newlines / control chars and escape quotes/backslashes to prevent .env injection
+        $cleanKey = preg_replace('/[\r\n\0]/', '', trim($key));
+        $safeQuoted = '"' . str_replace(['\\', '"'], ['\\\\', '\"'], $cleanKey) . '"';
+
         $content = file_get_contents($envPath);
         $escaped = preg_quote($envKey, '/');
 
         if (preg_match("/^{$escaped}=.*/m", $content)) {
-            $content = preg_replace("/^{$escaped}=.*/m", "{$envKey}=\"{$key}\"", $content);
+            $content = preg_replace_callback(
+                "/^{$escaped}=.*/m",
+                fn () => "{$envKey}={$safeQuoted}",
+                $content
+            );
         } else {
-            $content .= "\n{$envKey}=\"{$key}\"\n";
+            $content .= "\n{$envKey}={$safeQuoted}\n";
         }
 
         file_put_contents($envPath, $content);
-    }
 
-    protected function resetMessages(): void
-    {
-        $this->successMessage = null;
-        $this->errorMessage   = null;
+        // Immediately reflect the saved key in the current runtime request
+        putenv("{$envKey}={$cleanKey}");
+        $_ENV[$envKey] = $cleanKey;
+        $_SERVER[$envKey] = $cleanKey;
+        config()->set("plugins.licenses.{$slug}", $cleanKey);
     }
 
     public function render()

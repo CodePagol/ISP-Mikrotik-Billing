@@ -28,6 +28,73 @@
     @stack('styles')
     @filamentStyles
     <link rel="stylesheet" href="{{ asset('css/filament/filament/app.css') }}">
+    <style>
+        /* Keep Filament FileUpload Image Editor strictly inside viewport on all screen sizes */
+        .fi-fo-file-upload .fi-fo-file-upload-editor {
+            position: fixed !important;
+            inset: 0 !important;
+            top: 0 !important;
+            left: 0 !important;
+            right: 0 !important;
+            bottom: 0 !important;
+            width: 100vw !important;
+            height: 100dvh !important;
+            max-width: 100vw !important;
+            max-height: 100dvh !important;
+            z-index: 10050 !important;
+            padding: 12px !important;
+            box-sizing: border-box !important;
+        }
+        .fi-fo-file-upload .fi-fo-file-upload-editor .fi-fo-file-upload-editor-window {
+            width: 100% !important;
+            max-width: 1080px !important;
+            height: 100% !important;
+            max-height: calc(100dvh - 24px) !important;
+            overflow: hidden !important;
+        }
+        .fi-fo-file-upload .fi-fo-file-upload-editor .fi-fo-file-upload-editor-image-ctn {
+            min-height: 0 !important;
+            min-width: 0 !important;
+            overflow: hidden !important;
+        }
+        .fi-fo-file-upload .fi-fo-file-upload-editor .fi-fo-file-upload-editor-control-panel {
+            min-height: 0 !important;
+            display: flex !important;
+            flex-direction: column !important;
+            overflow: hidden !important;
+        }
+        .fi-fo-file-upload .fi-fo-file-upload-editor .fi-fo-file-upload-editor-control-panel-main {
+            flex: 1 1 auto !important;
+            min-height: 0 !important;
+            overflow-y: auto !important;
+        }
+        .fi-fo-file-upload .fi-fo-file-upload-editor .fi-fo-file-upload-editor-control-panel-footer {
+            flex-shrink: 0 !important;
+            position: sticky !important;
+            bottom: 0 !important;
+            background: inherit;
+            border-top: 1px solid rgba(148, 163, 184, 0.25);
+            z-index: 5;
+        }
+        @media (max-width: 991.98px) {
+            .fi-fo-file-upload .fi-fo-file-upload-editor {
+                padding: 8px !important;
+            }
+            .fi-fo-file-upload .fi-fo-file-upload-editor .fi-fo-file-upload-editor-window {
+                max-height: calc(100dvh - 16px) !important;
+                flex-direction: column !important;
+            }
+            .fi-fo-file-upload .fi-fo-file-upload-editor .fi-fo-file-upload-editor-image-ctn {
+                flex: 0 0 42dvh !important;
+                max-height: 42dvh !important;
+                margin: 8px !important;
+            }
+            .fi-fo-file-upload .fi-fo-file-upload-editor .fi-fo-file-upload-editor-control-panel {
+                flex: 1 1 auto !important;
+                max-width: 100% !important;
+            }
+        }
+    </style>
     @livewireStyles
     {!! \App\Support\Hooks::applyFilters('layout.head', '') !!}
     <!-- ===============================================-->
@@ -174,8 +241,8 @@
 
     @stack('modals')
 
-    @livewireScripts
     @filamentScripts
+    @livewireScripts
     <script data-navigate-once>
         function handleNavbarHover() {
             const navbarCollapse = document.getElementById('navbarVerticalCollapse');

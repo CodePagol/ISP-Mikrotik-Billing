@@ -20,6 +20,7 @@ class MikrotikApiService
                 'pass' => $password,
                 'port' => $port ?? 8728,
                 'timeout' => $timeout,
+                'socket_timeout' => $timeout,
                 'attempts' => 1,
             ]);
 
@@ -30,32 +31,30 @@ class MikrotikApiService
     }
 
     /**
-     * Execute a MikroTik API command
+     * Execute a MikroTik API command.
      *
      * @param  string  $command  The RouterOS command (e.g., '/system/resource/print')
      * @param  array  $params  Optional command parameters
-     * @return array|string
+     * @return array
+     *
+     * @throws Exception
      */
-    public function executeCommand(string $command, array $params = [], array $filters = [])
+    public function executeCommand(string $command, array $params = [], array $filters = []): array
     {
-        try {
-            $query = new Query($command);
+        $query = new Query($command);
 
-            // Add filters (?) first as required by RouterOS API for some commands
-            foreach ($filters as $key => $value) {
-                $query->where($key, $value);
-            }
-
-            // Add parameters (=)
-            foreach ($params as $key => $value) {
-                $query->equal($key, $value);
-            }
-
-            $response = $this->client->query($query)->read();
-
-            return $response;
-        } catch (Exception $e) {
-            return 'Error: '.$e->getMessage();
+        // Add filters (?) first as required by RouterOS API for some commands
+        foreach ($filters as $key => $value) {
+            $query->where($key, $value);
         }
+
+        // Add parameters (=)
+        foreach ($params as $key => $value) {
+            $query->equal($key, $value);
+        }
+
+        $response = $this->client->query($query)->read();
+
+        return is_array($response) ? $response : [];
     }
 }

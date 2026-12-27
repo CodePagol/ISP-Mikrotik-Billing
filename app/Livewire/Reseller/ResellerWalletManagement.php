@@ -40,9 +40,10 @@ class ResellerWalletManagement extends Component
             ->sum('amount');
         $totalUpfrontCommission = \App\Models\Voucher::where('reseller_id', $reseller->id)
             ->where('commission_paid_upfront', true)
+            ->where('status', '!=', 'cancelled')
             ->get()
-            ->sum(function($v) use ($reseller) {
-                return (float)$v->value * ((float)$reseller->commission_percentage / 100);
+            ->sum(function ($v) use ($reseller) {
+                return (float) $v->value * ((float) $reseller->commission_percentage / 100);
             });
 
         return view('livewire.reseller.wallet-management', [

@@ -427,14 +427,20 @@ class NewCustomer extends Component
 
             if ($this->service == 'pppoe') {
                 try {
-                    // Add PPP secret via pooled/cached controller
+                    $mtCtrl = app(MikrotikController::class);
+                    // Add PPP secret via controller
+                    $cmd = '/ppp secret add name='.$mtCtrl->mtQuote($this->username)
+                        .' password='.$mtCtrl->mtQuote($this->password)
+                        .' service='.$mtCtrl->mtQuote($this->service)
+                        .' profile='.$mtCtrl->mtQuote($this->profile)
+                        .' comment='.$mtCtrl->mtQuote($this->comment)
+                        .' caller-id='.$mtCtrl->mtQuote($this->caller_id);
                     if ($this->ppp_remote_ip != '') {
-                        $cmd = "/ppp secret add name=\"{$this->username}\" password=\"{$this->password}\" service=\"{$this->service}\" profile=\"{$this->profile}\" comment=\"{$this->comment}\" remote-address=\"{$this->ppp_remote_ip}\" caller-id=\"{$this->caller_id}\" disabled=yes";
-                    } else {
-                        $cmd = "/ppp secret add name=\"{$this->username}\" password=\"{$this->password}\" service=\"{$this->service}\" profile=\"{$this->profile}\" comment=\"{$this->comment}\" caller-id=\"{$this->caller_id}\" disabled=yes";
+                        $cmd .= ' remote-address='.$mtCtrl->mtQuote($this->ppp_remote_ip);
                     }
+                    $cmd .= ' disabled=yes';
 
-                    app(MikrotikController::class)->singleWrite($this->router_name, $cmd);
+                    $mtCtrl->singleWrite($this->router_name, $cmd);
 
                     // Router write succeeded
                     $this->createUser();
@@ -444,10 +450,15 @@ class NewCustomer extends Component
                 }
             } elseif ($this->service == 'static') {
                 try {
-                    // Add simple queue via pooled/cached controller
-                    app(MikrotikController::class)->singleWrite(
+                    $mtCtrl = app(MikrotikController::class);
+                    // Add simple queue via controller
+                    $mtCtrl->singleWrite(
                         $this->router_name,
-                        "/queue simple add name=\"{$this->queue_name}\" profile=\"{$this->profile}\" address=\"{$this->ip_address}\" max-limit=\"{$this->bandwidth}\" comment=\"{$this->comment}\" disabled=yes"
+                        '/queue simple add name='.$mtCtrl->mtQuote($this->queue_name)
+                        .' target='.$mtCtrl->mtQuote($this->ip_address)
+                        .' max-limit='.$mtCtrl->mtQuote($this->bandwidth ?: '10M/10M')
+                        .' comment='.$mtCtrl->mtQuote($this->comment)
+                        .' disabled=yes'
                     );
 
                     // Router write succeeded
@@ -504,6 +515,7 @@ class NewCustomer extends Component
                 // Check if this PPP user is already linked to a customer
                 if ($pppUserCheck && CustomersInfo::where('ppp_user_id', $pppUserCheck->id)->exists()) {
                     $this->dispatch('customerError', 'This PPP user is already linked to a customer', 'error');
+                    throw new \Exception('This PPP user is already linked to a customer.');
                 }
 
                 if ($pppUserCheck) {
@@ -552,8 +564,8 @@ class NewCustomer extends Component
             $customer->email = $this->email;
             $customer->identification_no = $this->identification_no;
             $customer->photo_url = $this->photo_url ? $path : null;
-            $customer->mobile = '88'.$this->mobile;
-            $customer->alternative_mobile = '88'.$this->alternative_mobile;
+            $customer->mobile = $this->mobile ? '88'.$this->mobile : null;
+            $customer->alternative_mobile = ! empty(trim((string) $this->alternative_mobile)) ? '88'.$this->alternative_mobile : null;
             $customer->profession = $this->profession;
             $customer->ppp_user_id = $pppUser?->id;
             $customer->connection_date = $this->connection_date;

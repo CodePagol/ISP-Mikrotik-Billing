@@ -95,8 +95,8 @@ class ExpireRealtimeHotspotUsers extends Command
     private function syncRouterVouchers(string $routerName, MikrotikController $ctrl): void
     {
         try {
-            // Fetch active sessions
-            $sessions = $ctrl->getHotspotActiveSessions($routerName);
+            // Fetch live active sessions (bypass cache)
+            $sessions = $ctrl->getHotspotActiveSessions($routerName, true);
             if (is_array($sessions)) {
                 $activeUsernames = array_column($sessions, 'user');
 
@@ -112,8 +112,8 @@ class ExpireRealtimeHotspotUsers extends Command
                 }
             }
 
-            // Fetch all hotspot users from router
-            $routerUsers = $ctrl->getHotspotUsers($routerName);
+            // Fetch fresh hotspot users from router (bypass 10-minute cache for realtime cron)
+            $routerUsers = $ctrl->getHotspotUsers($routerName, true);
             $dbVouchers = HotspotVoucher::forRouter($routerName)
                 ->where('status', 'unused')
                 ->get();

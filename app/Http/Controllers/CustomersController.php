@@ -236,9 +236,10 @@ class CustomersController extends Controller
 
                     // 6. Kick any active session (non-critical)
                     try {
-                        app(MikrotikController::class)->singleWrite(
+                        $mtCtrl = app(MikrotikController::class);
+                        $mtCtrl->singleWrite(
                             $customer->pppUser->router_name,
-                            '/ppp active remove [find name="'.$customer->pppUser->username.'"]'
+                            '/ppp active remove [find name='.$mtCtrl->mtQuote($customer->pppUser->username).']'
                         );
                     } catch (\Exception $e) {
                         \Log::debug('customerEnable: active session removal skipped: '.$e->getMessage());

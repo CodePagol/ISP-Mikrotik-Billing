@@ -38,6 +38,10 @@ class WalledGardenSetup extends Component
 
     public function mount(): void
     {
+        if (! hasAccess(['Super Admin'], ['mikrotik-setup'])) {
+            abort(403, 'Unauthorized action.');
+        }
+
         $first = RouterList::where('action', 'connected')->first();
         if ($first) {
             $this->selectedRouter = (string) $first->id;
@@ -76,7 +80,7 @@ class WalledGardenSetup extends Component
 
         try {
             $ctrl = app(MikrotikController::class);
-            $profiles = $ctrl->singleWrite($router->router_name, '/ppp/profile/print');
+            $profiles = $ctrl->getPppProfiles($router->router_name);
             if (is_array($profiles)) {
                 foreach ($profiles as $profile) {
                     if (isset($profile['name'])) {
@@ -99,6 +103,10 @@ class WalledGardenSetup extends Component
 
     public function addPermitted()
     {
+        if (! hasAccess(['Super Admin'], ['mikrotik-setup'])) {
+            abort(403, 'Unauthorized action.');
+        }
+
         $this->validate([
             'selectedRouter' => 'required',
             'url_or_ip' => 'required',
@@ -115,13 +123,15 @@ class WalledGardenSetup extends Component
         try {
             $ctrl = app(MikrotikController::class);
             $routerName = $router->router_name;
+            $qTarget = $ctrl->mtQuote($this->url_or_ip);
+            $qComment = $ctrl->mtQuote($this->comment);
 
             // 1. Add to Hotspot Walled Garden
             try {
                 if ($this->type == 'url') {
-                    $ctrl->singleWrite($routerName, "/ip hotspot walled-garden add dst-host={$this->url_or_ip} comment=\"{$this->comment}\"");
+                    $ctrl->singleWrite($routerName, "/ip hotspot walled-garden add dst-host={$qTarget} comment={$qComment}");
                 } else {
-                    $ctrl->singleWrite($routerName, "/ip hotspot walled-garden ip add dst-address={$this->url_or_ip} action=accept comment=\"{$this->comment}\"");
+                    $ctrl->singleWrite($routerName, "/ip hotspot walled-garden ip add dst-address={$qTarget} action=accept comment={$qComment}");
                 }
             } catch (\Exception $e) {
                 // Ignore if it already exists or if hotspot package is missing
@@ -132,7 +142,7 @@ class WalledGardenSetup extends Component
 
             // 2. Add to Firewall Address List for PPPoE redirection bypass
             try {
-                $ctrl->singleWrite($routerName, "/ip firewall address-list add list=PERMITTED_URLS address={$this->url_or_ip} comment=\"{$this->comment}\"");
+                $ctrl->singleWrite($routerName, "/ip firewall address-list add list=PERMITTED_URLS address={$qTarget} comment={$qComment}");
             } catch (\Exception $e) {
                 // Ignore if it already exists
                 if (! str_contains($e->getMessage(), 'already has') && ! str_contains($e->getMessage(), 'already exists')) {
@@ -157,6 +167,10 @@ class WalledGardenSetup extends Component
 
     public function deletePermitted($id)
     {
+        if (! hasAccess(['Super Admin'], ['mikrotik-setup'])) {
+            abort(403, 'Unauthorized action.');
+        }
+
         $permitted = PermittedUrl::find($id);
         if (! $permitted) {
             return;
@@ -167,13 +181,14 @@ class WalledGardenSetup extends Component
             try {
                 $ctrl = app(MikrotikController::class);
                 $routerName = $router->router_name;
+                $qTarget = $ctrl->mtQuote($permitted->url_or_ip);
 
                 // Remove from Hotspot Walled Garden
                 try {
                     if ($permitted->type == 'url') {
-                        $ctrl->singleWrite($routerName, "/ip hotspot walled-garden remove [/ip hotspot walled-garden find dst-host=\"{$permitted->url_or_ip}\"]");
+                        $ctrl->singleWrite($routerName, "/ip hotspot walled-garden remove [find dst-host={$qTarget}]");
                     } else {
-                        $ctrl->singleWrite($routerName, "/ip hotspot walled-garden ip remove [/ip hotspot walled-garden ip find dst-address=\"{$permitted->url_or_ip}\"]");
+                        $ctrl->singleWrite($routerName, "/ip hotspot walled-garden ip remove [find dst-address={$qTarget}]");
                     }
                 } catch (\Exception $e) {
                     // Ignore "no such item" errors on delete
@@ -181,7 +196,7 @@ class WalledGardenSetup extends Component
 
                 // Remove from Firewall Address List
                 try {
-                    $ctrl->singleWrite($routerName, "/ip firewall address-list remove [/ip firewall address-list find address=\"{$permitted->url_or_ip}\" list=PERMITTED_URLS]");
+                    $ctrl->singleWrite($routerName, "/ip firewall address-list remove [find address={$qTarget} list=PERMITTED_URLS]");
                 } catch (\Exception $e) {
                     // Ignore "no such item" errors on delete
                 }
@@ -199,6 +214,10 @@ class WalledGardenSetup extends Component
 
     public function runRouterSetup()
     {
+        if (! hasAccess(['Super Admin'], ['mikrotik-setup'])) {
+            abort(403, 'Unauthorized action.');
+        }
+
         $rules = [
             'selectedRouter' => 'required',
             'expired_speed' => 'required',
@@ -231,14 +250,16 @@ class WalledGardenSetup extends Component
         try {
             $ctrl = app(MikrotikController::class);
             $routerName = $router->router_name;
+            $qExpiredProfile = $ctrl->mtQuote($expiredProfile);
+            $qExpiredSpeed = $ctrl->mtQuote($this->expired_speed);
 
             // 1. Create/Update PPP Profile
             try {
                 // Try to add, catch if exists
-                $ctrl->singleWrite($routerName, "/ppp profile add name=\"{$expiredProfile}\" rate-limit=\"{$this->expired_speed}\" address-list=EXPIRED_USERS comment=\"Managed by ISP Billing\"");
+                $ctrl->singleWrite($routerName, "/ppp profile add name={$qExpiredProfile} rate-limit={$qExpiredSpeed} address-list=EXPIRED_USERS comment=\"Managed by ISP Billing\"");
             } catch (\Exception $e) {
                 if (str_contains($e->getMessage(), 'already has') || str_contains($e->getMessage(), 'already exists')) {
-                    $ctrl->singleWrite($routerName, "/ppp profile set [find name=\"{$expiredProfile}\"] rate-limit=\"{$this->expired_speed}\" address-list=EXPIRED_USERS");
+                    $ctrl->singleWrite($routerName, "/ppp profile set [find name={$qExpiredProfile}] rate-limit={$qExpiredSpeed} address-list=EXPIRED_USERS");
                 } else {
                     throw $e;
                 }
@@ -246,10 +267,10 @@ class WalledGardenSetup extends Component
 
             // 2. Create/Update Hotspot User Profile
             try {
-                $ctrl->singleWrite($routerName, "/ip hotspot user profile add name=\"{$expiredProfile}\" address-list=EXPIRED_USERS rate-limit=\"{$this->expired_speed}\" comment=\"Managed by ISP Billing\"");
+                $ctrl->singleWrite($routerName, "/ip hotspot user profile add name={$qExpiredProfile} address-list=EXPIRED_USERS rate-limit={$qExpiredSpeed} comment=\"Managed by ISP Billing\"");
             } catch (\Exception $e) {
                 if (str_contains($e->getMessage(), 'already has') || str_contains($e->getMessage(), 'already exists')) {
-                    $ctrl->singleWrite($routerName, "/ip hotspot user profile set [find name=\"{$expiredProfile}\"] address-list=EXPIRED_USERS rate-limit=\"{$this->expired_speed}\"");
+                    $ctrl->singleWrite($routerName, "/ip hotspot user profile set [find name={$qExpiredProfile}] address-list=EXPIRED_USERS rate-limit={$qExpiredSpeed}");
                 } elseif (str_contains($e->getMessage(), 'no such item')) {
                     // Hotspot package likely missing, ignore
                 } else {
@@ -266,18 +287,21 @@ class WalledGardenSetup extends Component
 
             if ($this->setup_type === 'direct') {
                 // Direct IP Redirect NAT
-                $ctrl->singleWrite($routerName, "/ip firewall nat add chain=dstnat src-address-list=EXPIRED_USERS dst-address-list=!PERMITTED_URLS protocol=tcp dst-port=80 action=dst-nat to-addresses=\"{$this->portal_ip}\" to-ports=80 comment=\"Redirect Expired Users\"");
+                $qPortalIp = $ctrl->mtQuote($this->portal_ip);
+                $ctrl->singleWrite($routerName, "/ip firewall nat add chain=dstnat src-address-list=EXPIRED_USERS dst-address-list=!PERMITTED_URLS protocol=tcp dst-port=80 action=dst-nat to-addresses={$qPortalIp} to-ports=80 comment=\"Redirect Expired Users\"");
             } else {
                 // Web Proxy Redirect
                 // Clean the user input domain (remove http://, https:// and trailing slashes)
                 $domain = preg_replace('/^https?:\/\//', '', trim($this->redirection_domain));
                 $domain = rtrim($domain, '/');
+                $qDstHost = $ctrl->mtQuote("!*{$domain}*");
+                $qRedirectTo = $ctrl->mtQuote("http://{$domain}/warning");
 
                 // Enable IP proxy (try proxy, fallback to web-proxy)
                 try {
-                    $ctrl->singleWrite($routerName, "/ip proxy set enabled=yes port=8080");
+                    $ctrl->singleWrite($routerName, '/ip proxy set enabled=yes port=8080');
                 } catch (\Exception $proxyErr) {
-                    $ctrl->singleWrite($routerName, "/ip web-proxy set enabled=yes port=8080");
+                    $ctrl->singleWrite($routerName, '/ip web-proxy set enabled=yes port=8080');
                 }
 
                 // Clean existing proxy access rules by comment
@@ -292,13 +316,13 @@ class WalledGardenSetup extends Component
 
                 // Add proxy access deny and redirect rule
                 try {
-                    $ctrl->singleWrite($routerName, "/ip proxy access add dst-host=\"!*{$domain}*\" action=deny redirect-to=\"http://{$domain}/warning\" comment=\"Redirect Expired Users\"");
+                    $ctrl->singleWrite($routerName, "/ip proxy access add dst-host={$qDstHost} action=deny redirect-to={$qRedirectTo} comment=\"Redirect Expired Users\"");
                 } catch (\Exception $proxyAddErr) {
-                    $ctrl->singleWrite($routerName, "/ip web-proxy access add dst-host=\"!*{$domain}*\" action=deny redirect-to=\"http://{$domain}/warning\" comment=\"Redirect Expired Users\"");
+                    $ctrl->singleWrite($routerName, "/ip web-proxy access add dst-host={$qDstHost} action=deny redirect-to={$qRedirectTo} comment=\"Redirect Expired Users\"");
                 }
 
                 // Redirect HTTP traffic of EXPIRED_USERS to local proxy port 8080
-                $ctrl->singleWrite($routerName, "/ip firewall nat add chain=dstnat src-address-list=EXPIRED_USERS dst-address-list=!PERMITTED_URLS protocol=tcp dst-port=80 action=redirect to-ports=8080 comment=\"Redirect Expired Users\"");
+                $ctrl->singleWrite($routerName, '/ip firewall nat add chain=dstnat src-address-list=EXPIRED_USERS dst-address-list=!PERMITTED_URLS protocol=tcp dst-port=80 action=redirect to-ports=8080 comment="Redirect Expired Users"');
             }
 
             // Save settings to DB

@@ -52,8 +52,10 @@ class BackupManager extends Component
             $remoteData = $ctrl->singleRead(
                 $this->selectedRouter,
                 '/file/print',
-                ':put [/file print as-value where name~"\\\\.backup"]',
-                ['?name' => '~.backup']
+                '/file print without-paging terse',
+                [],
+                true,
+                true
             );
 
             // Grouping logic for consolidation
@@ -177,10 +179,9 @@ class BackupManager extends Component
                 }
             } else {
                 // Delete binary .backup from router flash + its local .rsc mirror
-                $safeName = addcslashes($name, "\"\\");
                 $ctrl->singleWrite(
                     $this->selectedRouter,
-                    '/file remove [find name="'.$safeName.'"]'
+                    '/file remove [find name='.$ctrl->mtQuote($name).']'
                 );
                 flash()->success("Remote backup '{$name}' deleted from router.");
 
@@ -205,12 +206,13 @@ class BackupManager extends Component
             return;
         }
 
-        $safeName = addcslashes(basename($name), "\"\\");
+        $cleanName = basename($name);
 
         try {
-            app(MikrotikController::class)->singleWrite(
+            $ctrl = app(MikrotikController::class);
+            $ctrl->singleWrite(
                 $this->selectedRouter,
-                '/system backup load name="'.$safeName.'"'
+                '/system backup load name='.$ctrl->mtQuote($cleanName)
             );
 
             flash()->success("Restore initiated. The router '{$this->selectedRouter}' will now reboot and apply the configuration.");

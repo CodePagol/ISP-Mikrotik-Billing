@@ -131,16 +131,19 @@ class CustomerList extends Component
             ->addIndexColumn()
             ->addColumn('customer_identity', function ($row) {
                 $resellerBadge = $row->reseller_id && $row->reseller
-                    ? ' <span class="badge ms-1" style="background-color: rgba(111, 66, 193, 0.1); color: rgb(111, 66, 193); border: 1px solid rgba(111, 66, 193, 0.25); font-size: 0.75rem;"><i class="bi bi-person-badge me-1"></i>'.$row->reseller->name.'</span>'
+                    ? ' <span class="badge ms-1" style="background-color: rgba(111, 66, 193, 0.1); color: rgb(111, 66, 193); border: 1px solid rgba(111, 66, 193, 0.25); font-size: 0.75rem;"><i class="bi bi-person-badge me-1"></i>'.e($row->reseller->name).'</span>'
                     : '';
 
                 // Round avatar: photo if exists, else coloured initials
-                $initials = mb_strtoupper(mb_substr($row->customer_name ?? '', 0, 1, 'UTF-8'), 'UTF-8');
+                $initials = e(mb_strtoupper(mb_substr($row->customer_name ?? '', 0, 1, 'UTF-8'), 'UTF-8'));
                 $colors = ['#4f46e5', '#0ea5e9', '#16a34a', '#ea580c', '#dc2626', '#7c3aed', '#0891b2', '#ca8a04'];
                 $bgColor = $colors[abs(crc32($row->customer_unique_id)) % count($colors)];
 
                 if (! empty($row->photo_url)) {
-                    $avatar = '<img src="'.asset('storage/'.$row->photo_url).'" '
+                    $photoSrc = file_exists(public_path($row->photo_url))
+                        ? asset($row->photo_url)
+                        : asset('storage/'.ltrim($row->photo_url, '/'));
+                    $avatar = '<img src="'.e($photoSrc).'" '
                         .'alt="'.e($row->customer_name).'" '
                         .'class="avatar avatar-2xl rounded-circle">';
                 } else {
@@ -151,20 +154,20 @@ class CustomerList extends Component
                 return '<div class="d-flex align-items-center gap-2">'.
                     $avatar.
                     '<div>'.
-                    '<div class="fw-bold text-dark">'.$row->customer_name.
-                    (! empty($row->contact_person && $row->contact_person != '-') ? '<small class="text-muted"> ('.$row->contact_person.')</small>' : '').
+                    '<div class="fw-bold text-dark">'.e($row->customer_name).
+                    (! empty($row->contact_person) && $row->contact_person != '-' ? '<small class="text-muted"> ('.e($row->contact_person).')</small>' : '').
                     $resellerBadge.
                     '</div>'.
 
                     '<div class="small">
-                        <span class="badge bg-secondary bg-opacity-10 text-secondary pe-2">'.$row->customer_unique_id.'</span> '.
+                        <span class="badge bg-secondary bg-opacity-10 text-secondary pe-2">'.e($row->customer_unique_id).'</span> '.
 
                         (! empty($row->mobile)
-                            ? '<span class="text-muted"><i class="bi bi-telephone text-success"></i> '.$row->mobile.'</span> '
+                            ? '<span class="text-muted"><i class="bi bi-telephone text-success"></i> '.e($row->mobile).'</span> '
                             : '').
 
                         (! empty($row->contact_email)
-                            ? '<span class="text-muted"><i class="bi bi-envelope text-success"></i> '.$row->contact_email.'</span>'
+                            ? '<span class="text-muted"><i class="bi bi-envelope text-success"></i> '.e($row->contact_email).'</span>'
                             : '').
 
                     '</div>'.
@@ -174,7 +177,7 @@ class CustomerList extends Component
                 $formattedAddresses = [];
                 foreach ($row->customerAddress as $address) {
                     $parts = array_filter([$address->input_type_text, $address->input_type_dropdown, $address->input_type_textarea]);
-                    $formattedAddresses[] = implode(', ', $parts);
+                    $formattedAddresses[] = e(implode(', ', $parts));
                 }
 
                 return implode(', ', $formattedAddresses);
@@ -183,7 +186,7 @@ class CustomerList extends Component
                 $rent = number_format($row->billing?->monthly_rent ?? 0, 2);
                 $p_due = number_format($row->billing?->previous_due ?? 0, 2);
                 $a_charge = number_format($row->billing?->additional_charge ?? 0, 2);
-                $vat = $row->billing?->vat ?? 0;
+                $vat = e((string) ($row->billing?->vat ?? 0));
                 $disc = number_format($row->billing?->discount ?? 0, 2);
                 $adv = number_format($row->billing?->advance ?? 0, 2);
 
@@ -195,7 +198,7 @@ class CustomerList extends Component
                        '</div>';
             })
             ->addColumn('connection_details', function ($row) {
-                return '<div class="mb-1 fw-bold text-dark"><i class="bi bi-person-fill"></i> '.($row->pppUser->username ?? 'N/A').'<span class="badge bg-info bg-opacity-10 text-dark border border-info border-opacity-25 ms-1"><i class="bi bi-router-fill me-1"></i>'.($row->pppUser->router_name ?? 'N/A').'</span></div><div class="badge bg-success bg-opacity-10 text-dark border border-info border-opacity-25"><i class="bi bi-package me-1"></i>'.($row->package->package ?? 'N/A').'</span><span class="text-white px-1 py-0 fw-bold"><i class="bi bi-cash me-1"></i>'.($row->package->price ?? 'N/A').'</span></div>';
+                return '<div class="mb-1 fw-bold text-dark"><i class="bi bi-person-fill"></i> '.e($row->pppUser->username ?? 'N/A').'<span class="badge bg-info bg-opacity-10 text-dark border border-info border-opacity-25 ms-1"><i class="bi bi-router-fill me-1"></i>'.e($row->pppUser->router_name ?? 'N/A').'</span></div><div class="badge bg-success bg-opacity-10 text-dark border border-info border-opacity-25"><i class="bi bi-package me-1"></i>'.e($row->package->package ?? 'N/A').'</span><span class="text-white px-1 py-0 fw-bold"><i class="bi bi-cash me-1"></i>'.e($row->package->price ?? 'N/A').'</span></div>';
             })
             ->addColumn('billing_summary', function ($row) {
                 $bill = number_format($row->billing?->total_amount ?? 0, 2);
@@ -638,53 +641,57 @@ class CustomerList extends Component
         $user = $customer->pppUser;
         if (!$user || empty($user->router_name)) return;
 
+        $mtCtrl = app(MikrotikController::class);
         $router = $user->router_name;
         $name = $user->username;
-        $qName = app(MikrotikController::class)->mtQuote($name);
+        $qName = $mtCtrl->mtQuote($name);
         $ip = $user->ppp_remote_ip ?: $user->ip_address;
         $comment = $user->comment ?: '';
 
         if ($user->service === 'pppoe') {
             // Check if secret exists on router
-            $check = app(MikrotikController::class)->singleRead($router, '/ppp/secret/print', "ppp secret print without-paging terse where name=$qName", ['name' => $name], false);
+            $check = $mtCtrl->singleRead($router, '/ppp/secret/print', "ppp secret print without-paging terse where name=$qName", ['name' => $name], false);
             $exists = is_array($check) && count($check) > 0;
 
-            $pass = $user->password;
-            $prof = $user->profile;
-            $caller = $user->caller_id ?? '';
+            $qPass = $mtCtrl->mtQuote($user->password);
+            $qProf = $mtCtrl->mtQuote($user->profile);
+            $qComment = $mtCtrl->mtQuote($comment);
+            $qCaller = $mtCtrl->mtQuote($user->caller_id ?? '');
+            $ipPart = !empty($ip) ? ' remote-address='.$mtCtrl->mtQuote($ip) : '';
 
             if (!$exists) {
-                $cmd = "/ppp secret add name=\"$name\" password=\"$pass\" service=\"pppoe\" profile=\"$prof\" comment=\"$comment\" caller-id=\"$caller\"" . (!empty($ip) ? " remote-address=\"$ip\"" : "") . " disabled=yes";
+                $cmd = "/ppp secret add name=$qName password=$qPass service=\"pppoe\" profile=$qProf comment=$qComment caller-id=$qCaller{$ipPart} disabled=yes";
             } else {
-                $cmd = "/ppp secret set [find name=$qName] password=\"$pass\" profile=\"$prof\" comment=\"$comment\" caller-id=\"$caller\"" . (!empty($ip) ? " remote-address=\"$ip\"" : "");
+                $cmd = "/ppp secret set [find name=$qName] password=$qPass profile=$qProf comment=$qComment caller-id=$qCaller{$ipPart}";
             }
-            app(MikrotikController::class)->singleWrite($router, $cmd);
+            $mtCtrl->singleWrite($router, $cmd);
 
             // Restore status
             if ($customer->status === 'active') {
-                app(MikrotikController::class)->enablePPPSecret($customer->customer_unique_id, $router, $name);
+                $mtCtrl->enablePPPSecret($customer->customer_unique_id, $router, $name);
             } elseif ($customer->status === 'disable') {
-                app(MikrotikController::class)->disablePPPSecret($customer->customer_unique_id, $router, $name);
+                $mtCtrl->disablePPPSecret($customer->customer_unique_id, $router, $name);
             } else {
-                app(MikrotikController::class)->singleWrite($router, "/ppp secret set [find name=$qName] disabled=yes");
+                $mtCtrl->singleWrite($router, "/ppp secret set [find name=$qName] disabled=yes");
             }
         } elseif ($user->service === 'static') {
             // Check if simple queue exists on router
-            $check = app(MikrotikController::class)->singleRead($router, '/queue/simple/print', "queue simple print without-paging terse where name=$qName", ['name' => $name], false);
+            $check = $mtCtrl->singleRead($router, '/queue/simple/print', "queue simple print without-paging terse where name=$qName", ['name' => $name], false);
             $exists = is_array($check) && count($check) > 0;
 
-            $limit = $user->bandwidth ?: '10M/10M';
-            $interface = $user->profile ?: '';
+            $qLimit = $mtCtrl->mtQuote($user->bandwidth ?: '10M/10M');
+            $qTarget = $mtCtrl->mtQuote((string) $ip);
+            $qComment = $mtCtrl->mtQuote($comment);
 
             if (!$exists) {
-                $cmd = "/queue simple add name=\"$name\" profile=\"$interface\" address=\"$ip\" max-limit=\"$limit\" comment=\"$comment\" disabled=yes";
+                $cmd = "/queue simple add name=$qName target=$qTarget max-limit=$qLimit comment=$qComment disabled=yes";
             } else {
-                $cmd = "/queue simple set [find name=$qName] profile=\"$interface\" address=\"$ip\" max-limit=\"$limit\" comment=\"$comment\"";
+                $cmd = "/queue simple set [find name=$qName] target=$qTarget max-limit=$qLimit comment=$qComment";
             }
-            app(MikrotikController::class)->singleWrite($router, $cmd);
+            $mtCtrl->singleWrite($router, $cmd);
 
             // Restore status
-            app(MikrotikController::class)->toggleSimpleQueue($router, $name, $customer->status === 'active');
+            $mtCtrl->toggleSimpleQueue($router, $name, $customer->status === 'active');
         }
     }
 }

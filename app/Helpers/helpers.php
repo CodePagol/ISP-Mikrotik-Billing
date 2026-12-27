@@ -13,22 +13,12 @@ use App\Models\MainSiteData;
 if (! function_exists('siteUrlSettings')) {
     function siteUrlSettings($key)
     {
-        static $hasTable = null;
-        static $runtimeCache = [];
-
         try {
-            if ($hasTable === null) {
-                $hasTable = \Illuminate\Support\Facades\Schema::hasTable('main_site_data');
-            }
-            if (! $hasTable) {
+            if (! \Illuminate\Support\Facades\Schema::hasTable('main_site_data')) {
                 return null;
             }
 
-            if (array_key_exists($key, $runtimeCache)) {
-                return $runtimeCache[$key];
-            }
-
-            return $runtimeCache[$key] = MainSiteData::getValue($key);
+            return MainSiteData::getValue($key);
         } catch (\Throwable $e) {
             return null;
         }

@@ -25,15 +25,21 @@ class MikrotikSSHService
     }
 
     /**
+     * Check whether the underlying SSH2 connection is still open and authenticated.
+     */
+    public function isConnected(): bool
+    {
+        return $this->ssh->isConnected() && $this->ssh->isAuthenticated();
+    }
+
+    /**
      * Execute a raw SSH command and return the raw output string.
+     *
+     * @throws \RuntimeException on transport failure
      */
     public function executeCommand(string $command): string
     {
-        try {
-            return (string) $this->ssh->exec($command);
-        } catch (\RuntimeException $e) {
-            return 'Error: '.$e->getMessage();
-        }
+        return (string) $this->ssh->exec($command);
     }
 
     /**
@@ -68,9 +74,14 @@ class MikrotikSSHService
         return $output ?? '';
     }
 
+    /**
+     * Execute a RouterOS SSH command and return normalized parsed rows.
+     *
+     * @throws \RuntimeException when RouterOS returns a CLI error message
+     */
     public function executeCommandParsable(string $command): array
     {
-        $output = trim($this->ssh->exec($command));
+        $output = trim((string) $this->ssh->exec($command));
 
         if (empty($output)) {
             return [];
@@ -84,6 +95,10 @@ class MikrotikSSHService
             return [];
         }
 
+        if ($this->isCliErrorOutput($output)) {
+            throw new \RuntimeException('MikroTik SSH Error: '.$output);
+        }
+
         if ($this->isColonFormat($output)) {
             return $this->parseColonFormat($output);
         }
@@ -93,6 +108,36 @@ class MikrotikSSHService
         }
 
         return $this->parseListFormat($output);
+    }
+
+    /**
+     * Detect RouterOS CLI error outputs so callers (e.g. RouterOS v6 retries) can react cleanly.
+     */
+    protected function isCliErrorOutput(string $output): bool
+    {
+        // Multi-line data output in colon or terse format is valid data unless it is strictly an error message
+        if ($this->isColonFormat($output) || $this->isTerseFormat($output)) {
+            return false;
+        }
+
+        $firstLine = strtolower(trim(strtok($output, "\r\n") ?: ''));
+        foreach ([
+            'syntax error',
+            'bad command name',
+            'expected end of command',
+            'no such item',
+            'failure:',
+            'input does not match',
+            'ambiguous argument',
+            'not enough permissions',
+            'script error:',
+        ] as $prefix) {
+            if (str_starts_with($firstLine, $prefix)) {
+                return true;
+            }
+        }
+
+        return (bool) preg_match('/(?:syntax error|expected end of command)\s*\(line\s+\d+/i', $firstLine);
     }
 
     // ─── Format Detectors ─────────────────────────────────────────────────────
@@ -198,28 +243,44 @@ class MikrotikSSHService
     protected function parseTerseFormat(string $output): array
     {
         $entries = [];
-        foreach (preg_split('/\r\n|\r|\n/', trim($output)) as $line) {
-            $line = trim($line);
+        $currentIndex = null;
+
+        foreach (preg_split('/\r\n|\r|\n/', trim($output)) as $rawLine) {
+            $line = trim($rawLine);
             if ($line === '') {
                 continue;
             }
 
-            $entry = [];
+            if (preg_match('/^(\d+)\s+([XDRSI\s]*?)(?=;;;|\S+=|$)/', $line, $m)) {
+                $index = $m[1];
+                $flags = preg_replace('/\s+/', '', $m[2] ?? '');
+                $isDisabled = str_contains($flags, 'X');
 
-            if (preg_match('/^\s*(\d+)\s*(?:"([^"]+)"|([^\s]+))?/', $line, $m)) {
-                $entry['id'] = $m[1];
-                $entry['name'] = $m[2] ?? $m[3] ?? null;
-                $entry['status'] = str_contains($line, 'X') ? 'disable' : 'active';
+                $entry = [
+                    'id' => $index,
+                    '.id' => $index,
+                    'disabled' => $isDisabled ? 'true' : 'false',
+                    'status' => $isDisabled ? 'disable' : 'active',
+                ];
+
+                $entries[] = $entry;
+                $currentIndex = count($entries) - 1;
+            } elseif ($currentIndex === null) {
+                continue;
             }
 
-            preg_match_all('/([^\s=]+)=("([^"]*)"|[^\s"].*?(?=\s+[^\s=]+=|$))/', $line, $matches, PREG_SET_ORDER);
+            // Parse key=value attributes (supporting RouterOS backslash-escaped quotes inside quoted strings)
+            preg_match_all('/([^\s=]+)=("(?:[^"\\\\]|\\\\.)*"|[^\s"]+)/', $line, $matches, PREG_SET_ORDER);
             foreach ($matches as $kv) {
                 $key = $kv[1];
-                $value = isset($kv[3]) && $kv[3] !== '' ? $kv[3] : trim($kv[2], '"');
-                $entry[$key] = $this->normalizeValue($key, $value);
+                $rawVal = $kv[2];
+                if (strlen($rawVal) >= 2 && str_starts_with($rawVal, '"') && str_ends_with($rawVal, '"')) {
+                    $value = str_replace(['\\"', '\\\\'], ['"', '\\'], substr($rawVal, 1, -1));
+                } else {
+                    $value = $rawVal;
+                }
+                $entries[$currentIndex][$key] = $this->normalizeValue($key, $value);
             }
-
-            $entries[] = $entry;
         }
 
         return $entries;

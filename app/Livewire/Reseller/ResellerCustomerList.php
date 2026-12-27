@@ -85,12 +85,15 @@ class ResellerCustomerList extends Component
             ->addIndexColumn()
             ->addColumn('customer_identity', function ($row) {
                 // Round avatar: photo if exists, else coloured initials
-                $initials = mb_strtoupper(mb_substr($row->customer_name ?? '', 0, 1, 'UTF-8'), 'UTF-8');
+                $initials = e(mb_strtoupper(mb_substr($row->customer_name ?? '', 0, 1, 'UTF-8'), 'UTF-8'));
                 $colors = ['#4f46e5', '#0ea5e9', '#16a34a', '#ea580c', '#dc2626', '#7c3aed', '#0891b2', '#ca8a04'];
                 $bgColor = $colors[abs(crc32($row->customer_unique_id)) % count($colors)];
 
                 if (! empty($row->photo_url)) {
-                    $avatar = '<img src="'.asset('storage/'.$row->photo_url).'" '
+                    $photoSrc = file_exists(public_path($row->photo_url))
+                        ? asset($row->photo_url)
+                        : asset('storage/'.ltrim($row->photo_url, '/'));
+                    $avatar = '<img src="'.e($photoSrc).'" '
                         .'alt="'.e($row->customer_name).'" '
                         .'class="avatar avatar-2xl rounded-circle">';
                 } else {
@@ -101,18 +104,18 @@ class ResellerCustomerList extends Component
                 return '<div class="d-flex align-items-center gap-2">'.
                     $avatar.
                     '<div>'.
-                    '<div class="fw-bold text-dark">'.$row->customer_name.
-                    (! empty($row->contact_person && $row->contact_person != '-') ? '<small class="text-muted"> ('.$row->contact_person.')</small>' : '').'</div>'.
+                    '<div class="fw-bold text-dark">'.e($row->customer_name).
+                    (! empty($row->contact_person) && $row->contact_person != '-' ? '<small class="text-muted"> ('.e($row->contact_person).')</small>' : '').'</div>'.
 
                     '<div class="small">
-                        <span class="badge bg-secondary bg-opacity-10 text-secondary pe-2">'.$row->customer_unique_id.'</span> '.
+                        <span class="badge bg-secondary bg-opacity-10 text-secondary pe-2">'.e($row->customer_unique_id).'</span> '.
 
                         (! empty($row->mobile)
-                            ? '<span class="text-muted"><i class="bi bi-telephone text-success"></i> '.$row->mobile.'</span> '
+                            ? '<span class="text-muted"><i class="bi bi-telephone text-success"></i> '.e($row->mobile).'</span> '
                             : '').
 
                         (! empty($row->contact_email)
-                            ? '<span class="text-muted"><i class="bi bi-envelope text-success"></i> '.$row->contact_email.'</span>'
+                            ? '<span class="text-muted"><i class="bi bi-envelope text-success"></i> '.e($row->contact_email).'</span>'
                             : '').
 
                     '</div>'.
@@ -122,7 +125,7 @@ class ResellerCustomerList extends Component
                 $formattedAddresses = [];
                 foreach ($row->customerAddress as $address) {
                     $parts = array_filter([$address->input_type_text, $address->input_type_dropdown, $address->input_type_textarea]);
-                    $formattedAddresses[] = implode(', ', $parts);
+                    $formattedAddresses[] = e(implode(', ', $parts));
                 }
 
                 return implode(', ', $formattedAddresses);
@@ -131,7 +134,7 @@ class ResellerCustomerList extends Component
                 $rent = number_format($row->billing?->monthly_rent ?? 0, 2);
                 $p_due = number_format($row->billing?->previous_due ?? 0, 2);
                 $a_charge = number_format($row->billing?->additional_charge ?? 0, 2);
-                $vat = $row->billing?->vat ?? 0;
+                $vat = e((string) ($row->billing?->vat ?? 0));
                 $disc = number_format($row->billing?->discount ?? 0, 2);
                 $adv = number_format($row->billing?->advance ?? 0, 2);
 
@@ -143,9 +146,9 @@ class ResellerCustomerList extends Component
                        '</div>';
             })
             ->addColumn('connection_details', function ($row) {
-                return '<div class="mb-1 fw-bold text-info"><i class="bi bi-person-fill"></i> '.($row->pppUser->username ?? 'N/A').'</div>'.
+                return '<div class="mb-1 fw-bold text-info"><i class="bi bi-person-fill"></i> '.e($row->pppUser->username ?? 'N/A').'</div>'.
                        '<span class="badge bg-info bg-opacity-10 text-white border border-info border-opacity-25">'.
-                       '<i class="bi bi-router-fill me-1"></i>'.($row->pppUser->router_name ?? 'N/A').'</span>';
+                       '<i class="bi bi-router-fill me-1"></i>'.e($row->pppUser->router_name ?? 'N/A').'</span>';
             })
             ->addColumn('billing_summary', function ($row) {
                 $bill = number_format($row->billing?->total_amount ?? 0, 2);

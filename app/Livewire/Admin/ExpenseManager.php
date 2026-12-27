@@ -81,6 +81,10 @@ class ExpenseManager extends Component
 
     public function mount(): void
     {
+        if (! hasAccess(['Super Admin', 'Accountant'], ['manage-expenses'])) {
+            abort(403, 'Unauthorized action.');
+        }
+
         $this->expense_date  = now()->format('Y-m-d');
         $this->filterMonth   = (string) now()->month;
         $this->filterYear    = (string) now()->year;
@@ -89,6 +93,10 @@ class ExpenseManager extends Component
 
     public function openCreate(): void
     {
+        if (abortIfNoAccess(['Super Admin', 'Accountant'], ['manage-expenses'])) {
+            return;
+        }
+
         $this->reset(['editId', 'category', 'title', 'description', 'amount', 'reference_no',
                       'linkedUserId', 'userSearch', 'linkedResellerId']);
         $this->category        = 'item_purchase';
@@ -135,6 +143,10 @@ class ExpenseManager extends Component
 
     public function openEdit(int $id): void
     {
+        if (abortIfNoAccess(['Super Admin', 'Accountant'], ['manage-expenses'])) {
+            return;
+        }
+
         $expense = IspExpense::with(['linkedUser', 'linkedReseller'])->findOrFail($id);
         $this->editId          = $expense->id;
         $this->category        = $expense->category;
@@ -190,7 +202,9 @@ class ExpenseManager extends Component
 
     public function save(): void
     {
-        abortIfNoAccess(['Super Admin', 'Accountant'], ['manage-expenses']);
+        if (abortIfNoAccess(['Super Admin', 'Accountant'], ['manage-expenses'])) {
+            return;
+        }
 
         $this->validate([
             'category'     => 'required|in:item_purchase,raw_bill,employee_salary,reseller_payout,miscellaneous',
@@ -232,9 +246,41 @@ class ExpenseManager extends Component
 
         try {
             DB::transaction(function () use ($data, $refNo) {
+                $walletService = new ResellerWalletService();
+
                 if ($this->editId) {
-                    $expense = IspExpense::findOrFail($this->editId);
+                    $expense = IspExpense::lockForUpdate()->findOrFail($this->editId);
+                    $oldCategory = $expense->category;
+                    $oldResellerId = $expense->linked_reseller_id;
+                    $oldAmount = (float) $expense->amount;
+
+                    // Reconcile reseller wallet if payout status/reseller/amount changed
+                    if ($oldCategory === 'reseller_payout' && $oldResellerId) {
+                        $oldReseller = Reseller::find($oldResellerId);
+                        if ($oldReseller) {
+                            $walletService->credit(
+                                $oldReseller,
+                                $oldAmount,
+                                "Reversed edited Commission Payout (Ref: {$expense->reference_no})",
+                                'isp_expense_edit',
+                                $expense->id
+                            );
+                        }
+                    }
+
                     $expense->update($data);
+
+                    if ($this->category === 'reseller_payout' && $this->linkedResellerId) {
+                        $newReseller = Reseller::findOrFail($this->linkedResellerId);
+                        $walletService->debit(
+                            $newReseller,
+                            (float) $this->amount,
+                            "Commission Payout: {$this->title} (Ref: {$refNo})",
+                            'isp_expense',
+                            $expense->id
+                        );
+                    }
+
                     flash()->success('Expense updated successfully.');
                 } else {
                     $expense = IspExpense::create($data);
@@ -243,7 +289,6 @@ class ExpenseManager extends Component
                     // If this is a Reseller Commission Payout → debit their wallet
                     if ($this->category === 'reseller_payout' && $this->linkedResellerId) {
                         $reseller = Reseller::findOrFail($this->linkedResellerId);
-                        $walletService = new ResellerWalletService();
                         $walletService->debit(
                             $reseller,
                             (float) $this->amount,
@@ -376,7 +421,9 @@ class ExpenseManager extends Component
 
     public function delete(int $id): void
     {
-        abortIfNoAccess(['Super Admin'], []);
+        if (abortIfNoAccess(['Super Admin'], [])) {
+            return;
+        }
 
         $expense = IspExpense::with('inventoryItems')->findOrFail($id);
 
@@ -386,14 +433,31 @@ class ExpenseManager extends Component
             return;
         }
 
-        // Clean up in-stock inventory items belonging to this expense
-        $inStock = $expense->inventoryItems()->where('status', 'in_stock')->get();
-        foreach ($inStock as $item) {
-            $item->stockLogs()->delete();
-            $item->delete();
-        }
+        DB::transaction(function () use ($expense) {
+            // Refund reseller wallet if deleting a reseller payout expense
+            if ($expense->category === 'reseller_payout' && $expense->linked_reseller_id) {
+                $reseller = Reseller::find($expense->linked_reseller_id);
+                if ($reseller) {
+                    (new ResellerWalletService())->credit(
+                        $reseller,
+                        (float) $expense->amount,
+                        "Refunded deleted Commission Payout (Ref: {$expense->reference_no})",
+                        'isp_expense_delete',
+                        $expense->id
+                    );
+                }
+            }
 
-        $expense->delete();
+            // Clean up in-stock inventory items belonging to this expense
+            $inStock = $expense->inventoryItems()->where('status', 'in_stock')->get();
+            foreach ($inStock as $item) {
+                $item->stockLogs()->delete();
+                $item->delete();
+            }
+
+            $expense->delete();
+        });
+
         flash()->success(__('Expense and linked in-stock inventory items deleted successfully.'));
     }
 
@@ -430,6 +494,10 @@ class ExpenseManager extends Component
 
     public function openTrackInventory(int $id): void
     {
+        if (abortIfNoAccess(['Super Admin', 'Accountant'], ['manage-expenses'])) {
+            return;
+        }
+
         $expense = IspExpense::findOrFail($id);
         $this->trackExpenseId = $expense->id;
         $firstCat = \Plugins\InventoryManager\Models\InventoryCategory::first();
@@ -452,7 +520,9 @@ class ExpenseManager extends Component
 
     public function submitTrackInventory(): void
     {
-        abortIfNoAccess(['Super Admin', 'Accountant'], ['manage-expenses']);
+        if (abortIfNoAccess(['Super Admin', 'Accountant'], ['manage-expenses'])) {
+            return;
+        }
 
         $expense = IspExpense::findOrFail($this->trackExpenseId);
 
@@ -594,6 +664,10 @@ class ExpenseManager extends Component
 
     public function render()
     {
+        if (! hasAccess(['Super Admin', 'Accountant'], ['manage-expenses'])) {
+            abort(403, 'Unauthorized action.');
+        }
+
         $query = IspExpense::with(['addedBy', 'linkedUser', 'linkedReseller.user', 'inventoryItems.category', 'inventoryItems.customer'])
                            ->orderBy('expense_date', 'desc');
 

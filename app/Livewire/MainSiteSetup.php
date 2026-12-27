@@ -196,52 +196,134 @@ class MainSiteSetup extends Component implements HasActions, HasForms
         }
 
         $this->data = $settings;
-        $this->form->fill($settings);
+        $this->brandAssetsForm->fill($settings);
+        $this->invoiceMediaForm->fill($settings);
+        $this->invoiceTermsForm->fill($settings);
+        $this->logRoutersForm->fill($settings);
         $this->contentForm->fill($settings);
     }
 
     protected function getForms(): array
     {
         return [
-            'form',
+            'brandAssetsForm',
+            'invoiceMediaForm',
+            'invoiceTermsForm',
+            'logRoutersForm',
             'contentForm',
         ];
     }
 
-    public function form(Schema $schema): Schema
+    public function brandAssetsForm(Schema $schema): Schema
     {
         return $schema->components([
             FileUpload::make('site_logo')
                 ->label('Main Site Logo')
+                ->disk('public')
+                ->visibility('public')
                 ->image()
+                ->imageEditor()
+                ->imageAspectRatio('190:53')
+                ->automaticallyOpenImageEditorForAspectRatio()
+                ->automaticallyResizeImagesMode('cover')
+                ->automaticallyResizeImagesToWidth('190')
+                ->automaticallyResizeImagesToHeight('53')
+                ->imagePreviewHeight('140')
+                ->openable()
+                ->downloadable()
                 ->directory('brand')
                 ->helperText('Recommended: 190x53px transparent PNG'),
             FileUpload::make('site_icon')
                 ->label('Square App Icon')
+                ->disk('public')
+                ->visibility('public')
                 ->image()
+                ->imageEditor()
+                ->imageAspectRatio('1:1')
+                ->automaticallyOpenImageEditorForAspectRatio()
+                ->automaticallyResizeImagesMode('cover')
+                ->automaticallyResizeImagesToWidth('512')
+                ->automaticallyResizeImagesToHeight('512')
+                ->imagePreviewHeight('140')
+                ->openable()
+                ->downloadable()
                 ->directory('brand')
                 ->helperText('Used for smaller UI elements (1:1 ratio)'),
             FileUpload::make('site_favicon')
                 ->label('Browser Favicon')
+                ->disk('public')
+                ->visibility('public')
                 ->image()
+                ->imageEditor()
+                ->imageAspectRatio('1:1')
+                ->automaticallyOpenImageEditorForAspectRatio()
+                ->automaticallyResizeImagesMode('cover')
+                ->automaticallyResizeImagesToWidth('64')
+                ->automaticallyResizeImagesToHeight('64')
+                ->imagePreviewHeight('140')
+                ->openable()
+                ->downloadable()
                 ->directory('brand')
-                ->helperText('Standard browser tab icon (16x16 or 32x32)'),
+                ->helperText('Standard browser tab icon (1:1 ratio, 64x64)'),
+        ])->columns(3)->statePath('data');
+    }
+
+    public function invoiceMediaForm(Schema $schema): Schema
+    {
+        return $schema->components([
             FileUpload::make('site_invoice_logo')
-                ->label('Invoice Logo')
+                ->label('Invoice PDF Logo')
+                ->disk('public')
+                ->visibility('public')
                 ->image()
+                ->imageEditor()
+                ->imageAspectRatio('190:53')
+                ->automaticallyOpenImageEditorForAspectRatio()
+                ->automaticallyResizeImagesMode('cover')
+                ->automaticallyResizeImagesToWidth('190')
+                ->automaticallyResizeImagesToHeight('53')
+                ->imagePreviewHeight('140')
+                ->openable()
+                ->downloadable()
                 ->directory('invoices')
-                ->helperText('Logo displayed specifically on invoices.'),
+                ->helperText('Logo displayed specifically on invoices (190x53 ratio).'),
             FileUpload::make('site_invoice_signature')
                 ->label('Authorized Signature')
+                ->disk('public')
+                ->visibility('public')
                 ->image()
-                ->directory('invoices'),
+                ->imageEditor()
+                ->imageAspectRatio('3:1')
+                ->automaticallyOpenImageEditorForAspectRatio()
+                ->automaticallyResizeImagesMode('cover')
+                ->automaticallyResizeImagesToWidth('300')
+                ->automaticallyResizeImagesToHeight('100')
+                ->imagePreviewHeight('140')
+                ->openable()
+                ->downloadable()
+                ->directory('invoices')
+                ->helperText('Recommended: 3:1 ratio transparent signature.'),
+        ])->columns(2)->statePath('data');
+    }
+
+    public function invoiceTermsForm(Schema $schema): Schema
+    {
+        return $schema->components([
             RichEditor::make('site_invoice_terms')
                 ->label('Terms & Conditions')
+                ->hiddenLabel()
                 ->grow(),
+        ])->statePath('data');
+    }
+
+    public function logRoutersForm(Schema $schema): Schema
+    {
+        return $schema->components([
             Select::make('log_server_routers')
                 ->multiple()
                 ->options(RouterList::pluck('router_name', 'router_name'))
                 ->label('Capture logs for:')
+                ->hiddenLabel()
                 ->searchable(),
         ])->statePath('data');
     }
@@ -251,14 +333,23 @@ class MainSiteSetup extends Component implements HasActions, HasForms
         return $schema->components([
             FileUpload::make('btcl_tariff_pdf')
                 ->label('BTCL Tariff PDF')
+                ->disk('public')
+                ->visibility('public')
                 ->acceptedFileTypes(['application/pdf'])
+                ->openable()
+                ->downloadable()
                 ->directory('documents')
                 ->helperText('Upload the BTCL Tariff PDF document.'),
             Repeater::make('hero_slides')
                 ->label('Hero Slider Images')
                 ->schema([
                     FileUpload::make('image')
+                        ->disk('public')
+                        ->visibility('public')
                         ->image()
+                        ->imagePreviewHeight('150')
+                        ->openable()
+                        ->downloadable()
                         ->imageEditor()
                         ->imageAspectRatio('8:3')
                         ->automaticallyOpenImageEditorForAspectRatio()
@@ -288,7 +379,12 @@ class MainSiteSetup extends Component implements HasActions, HasForms
                         ->required(),
                     FileUpload::make('logo')
                         ->label('Client Logo')
+                        ->disk('public')
+                        ->visibility('public')
                         ->image()
+                        ->imagePreviewHeight('150')
+                        ->openable()
+                        ->downloadable()
                         ->directory('clients')
                         ->helperText('If uploaded, the logo will be shown. If not, the name will be used.'),
                     TextInput::make('link')
@@ -320,7 +416,12 @@ class MainSiteSetup extends Component implements HasActions, HasForms
                 ->schema([
                     FileUpload::make('image')
                         ->label('Image')
+                        ->disk('public')
+                        ->visibility('public')
                         ->image()
+                        ->imagePreviewHeight('150')
+                        ->openable()
+                        ->downloadable()
                         ->directory('gallery')
                         ->required(),
                     TextInput::make('caption')
@@ -355,8 +456,11 @@ class MainSiteSetup extends Component implements HasActions, HasForms
     {
         $oldLocale = MainSiteData::getValue('site_locale', 'en');
         try {
-            $state = $this->form->getState();
-            $contentState = $this->contentForm->getState();
+            $this->brandAssetsForm->getState();
+            $this->invoiceMediaForm->getState();
+            $this->invoiceTermsForm->getState();
+            $this->logRoutersForm->getState();
+            $this->contentForm->getState();
 
             // After getState() processes uploads (saves files to disk), $this->data may contain
             // multiple entries for single-file fields: old path(s) + the newly saved path.
@@ -445,6 +549,23 @@ class MainSiteSetup extends Component implements HasActions, HasForms
 
             MainSiteData::setValue('theme_updated_at', time());
             Cache::flush();
+
+            // Re-hydrate Filament FileUpload fields so uploaded image previews remain visible after save
+            foreach ($singleFileFields as $field) {
+                if (array_key_exists($field, $this->data)) {
+                    $val = $this->data[$field];
+                    if (is_array($val)) {
+                        $val = array_values(array_filter($val, 'is_string'))[0] ?? null;
+                    }
+                    $this->data[$field] = $val ? [(string) Str::uuid() => $val] : [];
+                }
+            }
+            $this->brandAssetsForm->fill($this->data);
+            $this->invoiceMediaForm->fill($this->data);
+            $this->invoiceTermsForm->fill($this->data);
+            $this->logRoutersForm->fill($this->data);
+            $this->contentForm->fill($this->data);
+
             flash()->success('Master Setup saved. All settings and secrets migrated to universal KV store!');
 
             $newLocale = MainSiteData::getValue('site_locale', 'en');
@@ -487,7 +608,7 @@ class MainSiteSetup extends Component implements HasActions, HasForms
          }
 
          MainSiteData::setValue('theme_updated_at', time());
-         $this->form->fill($this->data);
+         $this->brandAssetsForm->fill($this->data);
          Cache::flush();
 
          flash()->success('Portal theme settings reset to SASS defaults in the database!');
@@ -1028,17 +1149,14 @@ class MainSiteSetup extends Component implements HasActions, HasForms
 
     protected function getSingleFileUploadFields(): array
     {
-        $fields = [];
-        foreach ($this->getCachedSchemas() as $schema) {
-            foreach ($schema->getFlatComponents() as $component) {
-                if ($component instanceof \Filament\Forms\Components\FileUpload) {
-                    if (! $component->isMultiple()) {
-                        $fields[] = $component->getName();
-                    }
-                }
-            }
-        }
-        return array_unique($fields);
+        return [
+            'site_logo',
+            'site_icon',
+            'site_favicon',
+            'site_invoice_logo',
+            'site_invoice_signature',
+            'btcl_tariff_pdf',
+        ];
     }
 
     public function togglePayBridgeGateway(string $code): void

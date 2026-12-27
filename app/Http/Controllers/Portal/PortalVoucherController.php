@@ -48,23 +48,26 @@ class PortalVoucherController extends Controller
             return back()->withInput()->withErrors(['username' => 'Customer or PPPoE username not found.']);
         }
 
-        // Find voucher
-        $voucher = Voucher::where('code', $request->code)->first();
-
-        if (!$voucher) {
-            return back()->withInput()->withErrors(['code' => 'Invalid voucher code.']);
-        }
-
-        if (!$voucher->isUnused()) {
-            return back()->withInput()->withErrors(['code' => 'This voucher has already been used.']);
-        }
-
-        if ($voucher->isExpired()) {
-            return back()->withInput()->withErrors(['code' => 'This voucher has expired.']);
-        }
-
         DB::beginTransaction();
         try {
+            // Lock the voucher row inside the transaction to prevent concurrent double redemption
+            $voucher = Voucher::where('code', $request->code)->lockForUpdate()->first();
+
+            if (! $voucher) {
+                DB::rollBack();
+                return back()->withInput()->withErrors(['code' => 'Invalid voucher code.']);
+            }
+
+            if (! $voucher->isUnused()) {
+                DB::rollBack();
+                return back()->withInput()->withErrors(['code' => 'This voucher has already been used.']);
+            }
+
+            if ($voucher->isExpired()) {
+                DB::rollBack();
+                return back()->withInput()->withErrors(['code' => 'This voucher has expired.']);
+            }
+
             // If it's a package-based voucher, update customer package, billing, and PPP profile first
             if ($voucher->type === 'package_based' && $voucher->package_id) {
                 $package = $voucher->package;

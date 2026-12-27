@@ -185,6 +185,11 @@ class BkashPaymentController extends Controller
                     }
 
                     if ($customer) {
+                        if (\App\Models\CollectionSummary::where('transaction_id', $trxID)->exists()) {
+                            return redirect()->route('filament.portal.pages.dashboard')
+                                ->with('success', 'Payment already processed.');
+                        }
+
                         $this->paymentService->processSuccessPayment($customer, $amount, 'bkash', $trxID);
 
                         return redirect()->route('filament.portal.pages.dashboard')
@@ -211,13 +216,18 @@ class BkashPaymentController extends Controller
 
     public function mockSubmit(Request $request)
     {
+        if (! app()->environment(['local', 'testing']) || ! auth()->guard('ppp')->check()) {
+            abort(403, 'Mock payments are disabled.');
+        }
+
         $request->validate([
             'customer_id' => 'required|exists:customers_infos,id',
             'amount' => 'required|numeric|min:1',
             'gateway' => 'required',
         ]);
 
-        $customer = CustomersInfo::find($request->customer_id);
+        $pppUser = auth()->guard('ppp')->user();
+        $customer = CustomersInfo::where('ppp_user_id', $pppUser->id)->findOrFail($request->customer_id);
         $amount = (float) $request->amount;
         $gateway = strtolower($request->gateway);
         $trxID = strtoupper($gateway).'_MOCK_'.strtoupper(uniqid());

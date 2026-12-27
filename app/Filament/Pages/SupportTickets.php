@@ -91,6 +91,10 @@ class SupportTickets extends Page
 
     public function editTicket(int $id): void
     {
+        if (! $this->customer) {
+            abort(403);
+        }
+
         $ticket = SupportTicket::findOrFail($id);
 
         // Prevent editing tickets of other customers
@@ -109,6 +113,10 @@ class SupportTickets extends Page
 
     public function closeTicket(int $id): void
     {
+        if (! $this->customer) {
+            abort(403);
+        }
+
         $ticket = SupportTicket::findOrFail($id);
 
         if ($ticket->customer_unique_id !== $this->customer->customer_unique_id) {

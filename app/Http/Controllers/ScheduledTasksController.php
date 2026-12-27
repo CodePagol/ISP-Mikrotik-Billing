@@ -488,12 +488,13 @@ class ScheduledTasksController extends Controller
                 // Cast to int: siteUrlSettings() returns a string from DB, === 1 would always fail
                 $disableCheckNo = (int) (siteUrlSettings('disable_check_no') ?? 1);
 
-                // Parse the base auto_disable_date
+                // Parse the base auto_disable_date safely without 29/30/31-day overflow
+                $nowInTz = now($tz);
                 $baseDate = Carbon::parse($billing->auto_disable_date, $tz);
 
                 // If the auto_disable_date is in a past month/year, shift it to the current month & year
-                if ($baseDate->isPast() && ($baseDate->month !== now($tz)->month || $baseDate->year !== now($tz)->year)) {
-                    $baseDate->month(now($tz)->month)->year(now($tz)->year);
+                if ($baseDate->isPast() && ($baseDate->month !== $nowInTz->month || $baseDate->year !== $nowInTz->year)) {
+                    $baseDate->setDate($nowInTz->year, $nowInTz->month, min($baseDate->day, $nowInTz->daysInMonth));
                 }
 
                 if ($disableCheckNo <= 1) {
@@ -501,14 +502,17 @@ class ScheduledTasksController extends Controller
                 } else {
                     $autoDisableDate = $baseDate->copy()->addDays((int) siteUrlSettings('disable_check_days') * $customer->disable_count)->startOfDay();
                 }
+
                 // for previous due
+                $rawPrev = Carbon::parse($billing->auto_disable_date, $tz);
+                $alignedPrev = $rawPrev->copy()->setDate($nowInTz->year, $nowInTz->month, min($rawPrev->day, $nowInTz->daysInMonth))->startOfDay();
                 if ($disableCheckNo <= 1) {
-                    $previousDueDisableDate = Carbon::parse($billing->auto_disable_date, $tz)->month(now($tz)->month)->year(now($tz)->year)->startOfDay();
+                    $previousDueDisableDate = $alignedPrev;
                 } else {
-                    $previousDueDisableDate = Carbon::parse($billing->auto_disable_date, $tz)->month(now($tz)->month)->year(now($tz)->year)->addDays((int) siteUrlSettings('disable_check_days') * $customer->disable_count)->startOfDay();
+                    $previousDueDisableDate = $alignedPrev->addDays((int) siteUrlSettings('disable_check_days') * $customer->disable_count);
                 }
-                $autoDisableMonth = $billing->auto_disable_month;
-                $disableLimitDate = $autoDisableDate->copy()->addMonths($autoDisableMonth);
+                $autoDisableMonth = (int) $billing->auto_disable_month;
+                $disableLimitDate = $autoDisableDate->copy()->addMonthsNoOverflow($autoDisableMonth);
 
                 $totalBill = ($monthlyRent + $additionalCharge + $vat) * $autoDisableMonth;
                 $shouldDisable = false;

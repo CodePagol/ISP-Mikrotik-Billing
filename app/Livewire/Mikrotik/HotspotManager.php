@@ -744,6 +744,7 @@ class HotspotManager extends Component
                 'idle_timeout' => $this->up_idle_timeout,
                 'status_autorefresh' => $this->up_status_autorefresh,
                 'address_pool' => $this->up_address_pool,
+                'comment' => $this->up_comment,
             ], $this->original_up_name ?: null);
 
             flash()->success($this->editUserProfileId ? 'Profile updated!' : 'Profile added!');

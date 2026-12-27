@@ -5,7 +5,7 @@
     @endphp
     @if (!empty($systemUpdate['has_update']) && auth()->user()?->hasRole('Super Admin'))
         <li class="nav-item d-none d-md-block pe-2">
-            <a href="{{ route('admin.plugins') }}" class="badge badge-subtle-warning text-dark text-decoration-none rounded-pill px-2.5 py-1 shadow-2xs" title="{{ __('System Update Available: v:ver', ['ver' => $systemUpdate['latest_version']]) }}">
+            <a href="{{ \Illuminate\Support\Facades\Route::has('admin.plugins') ? route('admin.plugins') : route('site-settings') }}" class="badge badge-subtle-warning text-dark text-decoration-none rounded-pill px-2.5 py-1 shadow-2xs" title="{{ __('System Update Available: v:ver', ['ver' => $systemUpdate['latest_version']]) }}">
                 <i class="bi bi-arrow-up-circle-fill text-warning me-1"></i> {{ __('Update: v:ver', ['ver' => $systemUpdate['latest_version']]) }}
             </a>
         </li>

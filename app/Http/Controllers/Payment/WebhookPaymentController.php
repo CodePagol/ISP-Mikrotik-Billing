@@ -48,12 +48,16 @@ class WebhookPaymentController extends Controller
                 Log::warning('bKash IPN rejected: invalid HMAC signature.');
                 return response()->json(['status' => 'error', 'message' => 'Invalid signature'], 401);
             }
+        } elseif (! app()->environment(['local', 'testing'])) {
+            Log::error('bKash IPN rejected: payment_bkash_ipn_secret is not configured in production.');
+            return response()->json(['status' => 'error', 'message' => 'Webhook verification not configured'], 503);
         } else {
-            Log::warning('bKash IPN: payment_bkash_ipn_secret is not configured — signature check skipped (set it ASAP).');
+            Log::warning('bKash IPN: payment_bkash_ipn_secret is not configured — signature check skipped in local/testing.');
         }
 
         // ── Parse fields ───────────────────────────────────────────────────────
         $trxId          = $request->input('trxID') ?? $request->input('transactionId') ?? $request->input('trxId');
+        $paymentId      = $request->input('paymentID') ?? $request->input('paymentId');
         $amount         = $request->input('amount');
         $payerReference = $request->input('payerReference') ?? $request->input('reference') ?? $request->input('payerRef');
         $status         = strtolower($request->input('transactionStatus') ?? $request->input('status') ?? '');
@@ -78,7 +82,7 @@ class WebhookPaymentController extends Controller
         // ── Gate 5: Server-side Query Payment verification via bKash API ───────
         // Do NOT trust the IPN payload alone; confirm with bKash's own Query API.
         try {
-            $verified = $this->verifyBkashTransaction($trxId, (float) $amount);
+            $verified = $this->verifyBkashTransaction($trxId, (float) $amount, $paymentId);
         } catch (\Exception $e) {
             Log::error('bKash IPN Query Payment API call failed: ' . $e->getMessage());
             return response()->json(['status' => 'error', 'message' => 'Gateway verification failed'], 502);
@@ -114,7 +118,7 @@ class WebhookPaymentController extends Controller
      * Returns true only if the gateway confirms the payment as completed and
      * the gateway-returned amount matches the IPN-reported amount.
      */
-    private function verifyBkashTransaction(string $trxId, float $ipnAmount): bool
+    private function verifyBkashTransaction(string $trxId, float $ipnAmount, ?string $paymentId = null): bool
     {
         $config  = $this->getBkashConfig();
         $apiType = siteUrlSettings('payment_bkash_api_type') ?: 'tokenized';
@@ -136,14 +140,19 @@ class WebhookPaymentController extends Controller
         }
         $idToken = $tokenBody['id_token'];
 
-        // Query the payment by trxId
-        $queryUrl = ($apiType === 'tokenized')
-            ? $config['base_url'] . '/tokenized/checkout/payment/query/' . urlencode($trxId)
-            : $config['base_url'] . '/checkout/payment/query/' . urlencode($trxId);
-
-        $queryResp = Http::withToken($idToken)
-            ->withHeaders(['X-App-Key' => $config['app_key']])
-            ->get($queryUrl);
+        if ($apiType === 'tokenized') {
+            $statusUrl = $config['base_url'] . '/tokenized/checkout/payment/status';
+            $queryResp = Http::withToken($idToken)
+                ->withHeaders(['X-App-Key' => $config['app_key']])
+                ->post($statusUrl, [
+                    'paymentID' => $paymentId ?: $trxId,
+                ]);
+        } else {
+            $queryUrl = $config['base_url'] . '/checkout/payment/query/' . urlencode($trxId);
+            $queryResp = Http::withToken($idToken)
+                ->withHeaders(['X-App-Key' => $config['app_key']])
+                ->get($queryUrl);
+        }
 
         $res = $queryResp->json();
         Log::info('bKash Query Payment response for trxId=' . $trxId . ': ' . json_encode($res));
@@ -179,6 +188,11 @@ class WebhookPaymentController extends Controller
      */
     public function handleSmsReceiver(Request $request)
     {
+        $user = $request->user();
+        if (! $user || (! $user->hasAnyRole(['Super Admin', 'Admin', 'Accountant']) && ! $user->can('site-setup'))) {
+            return response()->json(['status' => 'error', 'message' => 'Unauthorized token scope'], 403);
+        }
+
         // Log the SMS payload (Sanctum auth handles token verification)
         Log::info('MFS SMS Forwarder Webhook received payload: ' . json_encode($request->all()));
 
@@ -197,9 +211,14 @@ class WebhookPaymentController extends Controller
         $senderMobile = $parsed['senderMobile'];
         $gateway = $parsed['gateway'];
 
-        if (!$amount || !$trxId) {
+        if ($amount <= 0 || !$trxId) {
             Log::warning("Could not extract amount or transaction ID from MFS SMS. Parsed Amount: '{$amount}', TrxID: '{$trxId}'");
             return response()->json(['status' => 'error', 'message' => 'Failed to parse SMS content'], 422);
+        }
+
+        if (CollectionSummary::where('transaction_id', $trxId)->exists()) {
+            Log::info("MFS SMS duplicate trxId rejected: {$trxId}");
+            return response()->json(['status' => 'ignored', 'message' => 'Transaction already processed'], 200);
         }
 
         $customer = null;

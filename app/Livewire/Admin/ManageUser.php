@@ -96,7 +96,13 @@ class ManageUser extends Component
         }
 
         $targetUser = User::find($userId);
-        if ($targetUser && $targetUser->hasRole('Super Admin') && !auth()->user()->hasRole('Super Admin')) {
+        if (! $targetUser) {
+            flash()->error('User not found.');
+
+            return;
+        }
+
+        if ($targetUser->hasRole('Super Admin') && ! auth()->user()->hasRole('Super Admin')) {
             flash()->error('Only Super Admins can edit other Super Admins.');
 
             return;
@@ -107,11 +113,6 @@ class ManageUser extends Component
         $this->userType = 'Edit User';
         $this->userId = $userId;
         $this->user = $targetUser->makeHidden('password');
-        if (! $this->user) {
-            flash()->error('User not found.');
-
-            return;
-        }
         $this->name = $this->user->name;
         $this->email = $this->user->email;
         $this->mobile = $this->user->mobile ?? '880';
@@ -147,6 +148,10 @@ class ManageUser extends Component
     #[On('sweetalert:confirmed')]
     public function onConfirmed(array $payload): void
     {
+        if (abortIfNoAccess(['Super Admin'], ['delete-user'], 'You do not have permission to delete users.')) {
+            return;
+        }
+
         // Delete the user here
         $targetUser = User::find($this->userId);
         if ($targetUser && $targetUser->hasRole('Super Admin') && !auth()->user()->hasRole('Super Admin')) {
@@ -170,6 +175,12 @@ class ManageUser extends Component
 
     public function submitUser()
     {
+        $requiredPerm = $this->userId ? ['edit-user'] : ['create-user'];
+        $permMsg = $this->userId ? 'You do not have permission to edit users.' : 'You do not have permission to create users.';
+        if (abortIfNoAccess(['Super Admin'], $requiredPerm, $permMsg)) {
+            return;
+        }
+
         $rules = [
             'name' => 'required|string|max:255',
             'email' => 'required|string|email:rfc,dns|max:255|unique:users,email,'.$this->userId,
@@ -216,6 +227,8 @@ class ManageUser extends Component
             ]
         )->syncRoles($this->roles);
 
+        $wasEditing = (bool) $this->userId;
+
         $this->reset([
             'name',
             'email',
@@ -229,7 +242,7 @@ class ManageUser extends Component
         $this->userType = null;
         $this->roles = [];
 
-        if ($this->userId) {
+        if ($wasEditing) {
             flash()->success('User has been updated successfully.');
         } else {
             flash()->success('User has been created successfully.');

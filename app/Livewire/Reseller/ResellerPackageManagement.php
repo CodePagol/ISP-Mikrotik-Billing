@@ -3,6 +3,7 @@
 namespace App\Livewire\Reseller;
 
 use App\Models\PackageList;
+use Illuminate\Validation\Rule;
 use Livewire\Component;
 
 class ResellerPackageManagement extends Component
@@ -23,8 +24,17 @@ class ResellerPackageManagement extends Component
 
     public function rules()
     {
+        $resellerId = auth()->user()?->reseller?->id;
+
         return [
-            'package' => 'required|string|max:50|unique:package_lists,package,'.($this->packageId ?: 'NULL'),
+            'package' => [
+                'required',
+                'string',
+                'max:50',
+                Rule::unique('package_lists', 'package')
+                    ->where(fn ($q) => $q->where('reseller_id', $resellerId))
+                    ->ignore($this->packageId),
+            ],
             'price' => 'required|numeric|min:0',
             'speed' => 'required|string|max:100',
             'description' => 'nullable|string|max:255',
@@ -87,7 +97,10 @@ class ResellerPackageManagement extends Component
 
     public function edit($id)
     {
-        $reseller = auth()->user()->reseller;
+        $reseller = auth()->user()?->reseller;
+        if (! $reseller) {
+            abort(403);
+        }
         $pkg = PackageList::where('reseller_id', $reseller->id)->findOrFail($id);
 
         $this->packageId = $pkg->id;
@@ -108,7 +121,10 @@ class ResellerPackageManagement extends Component
 
     public function delete($id)
     {
-        $reseller = auth()->user()->reseller;
+        $reseller = auth()->user()?->reseller;
+        if (! $reseller) {
+            abort(403);
+        }
         $pkg = PackageList::where('reseller_id', $reseller->id)->findOrFail($id);
 
         try {

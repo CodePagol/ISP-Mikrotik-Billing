@@ -29,8 +29,11 @@ return Application::configure(basePath: dirname(__DIR__))
             '/payment/bkash/callback',
             '/payment/nagad/callback',
             '/payment/sslcommerz/callback',
-            '/payment/mock/submit',
             '/payment/*/callback',
+            '/payment/*/success',
+            '/payment/*/fail',
+            '/payment/*/cancel',
+            '/payment/*/webhook',
             '/payment/paybridge/*',
         ]);
     })

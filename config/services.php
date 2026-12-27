@@ -45,6 +45,7 @@ return [
     ],
 
     'marketplace' => [
-        'url' => env('MARKETPLACE_CATALOG_URL', 'https://raw.githubusercontent.com/CodePagol/ISP-Mikrotik-Billing/main/marketplace.json'),
+        'url'                  => env('MARKETPLACE_CATALOG_URL', 'https://raw.githubusercontent.com/CodePagol/ISP-Mikrotik-Billing/main/marketplace.json'),
+        'license_download_url' => env('MARKETPLACE_LICENSE_DOWNLOAD_URL', ''),
     ],
 ];

@@ -21,10 +21,11 @@ class SslCommerzPaymentController extends Controller
 
     private function getSslConfig()
     {
-        $sandbox = siteUrlSettings('payment_sslcommerz_sandbox') ?? true;
+        $rawSandbox = siteUrlSettings('payment_sslcommerz_sandbox');
+        $sandbox = $rawSandbox === null ? true : filter_var($rawSandbox, FILTER_VALIDATE_BOOLEAN);
         $baseUrl = $sandbox
             ? 'https://sandbox.sslcommerz.com'
-            : 'https://header.sslcommerz.com';
+            : 'https://securepay.sslcommerz.com';
 
         return [
             'base_url' => $baseUrl,
