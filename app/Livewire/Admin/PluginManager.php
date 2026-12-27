@@ -726,6 +726,12 @@ class PluginManager extends Component
             if ($result['success']) {
                 flash()->success($result['message']);
                 $this->checkUpdates(true);
+                $this->closeChangelogModal();
+
+                $redirectUrl = request()->header('Referer')
+                    ?: (\Illuminate\Support\Facades\Route::has('admin.plugins') ? route('admin.plugins') : route('site-settings'));
+                $this->redirect($redirectUrl, navigate: false);
+                return;
             } else {
                 flash()->error($result['message']);
             }

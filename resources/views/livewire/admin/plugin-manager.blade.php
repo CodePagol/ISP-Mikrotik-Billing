@@ -786,7 +786,7 @@ Hooks::filter('customer.table.columns', function($columns) {<br>
         {{-- ══════════════════════════════════════════════════════════════════ --}}
         {{-- MODAL: PREMIUM PLUGIN ACTIVATION & AUTO-DOWNLOAD                   --}}
         {{-- ══════════════════════════════════════════════════════════════════ --}}
-        @if ($showPremiumInstallModal && $premiumPluginTarget)
+        @if (!empty($showPremiumInstallModal) && !empty($premiumPluginTarget))
             <div class="modal fade show d-block" style="background: rgba(15, 23, 42, 0.65); z-index: 1060;" tabindex="-1">
                 <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
                     <form wire:submit.prevent="installPremiumPlugin" class="modal-content border-0 rounded-4 shadow-lg overflow-hidden d-flex flex-column" style="max-height: calc(100vh - 2rem); max-height: calc(100dvh - 2rem);">
@@ -815,17 +815,17 @@ Hooks::filter('customer.table.columns', function($columns) {<br>
                             <div class="btn-group w-100 mb-3" role="group">
                                 <button type="button"
                                         wire:click="$set('premiumAuthMode', 'credentials')"
-                                        class="btn btn-sm {{ $premiumAuthMode === 'credentials' ? 'btn-warning text-dark fw-semibold' : 'btn-outline-secondary' }}">
+                                        class="btn btn-sm {{ ($premiumAuthMode ?? 'credentials') === 'credentials' ? 'btn-warning text-dark fw-semibold' : 'btn-outline-secondary' }}">
                                     <i class="bi bi-person-lock me-1"></i>{{ __('Email & Password') }}
                                 </button>
                                 <button type="button"
                                         wire:click="$set('premiumAuthMode', 'license_key')"
-                                        class="btn btn-sm {{ $premiumAuthMode === 'license_key' ? 'btn-warning text-dark fw-semibold' : 'btn-outline-secondary' }}">
+                                        class="btn btn-sm {{ ($premiumAuthMode ?? 'credentials') === 'license_key' ? 'btn-warning text-dark fw-semibold' : 'btn-outline-secondary' }}">
                                     <i class="bi bi-key-fill me-1"></i>{{ __('License Key / GitHub') }}
                                 </button>
                             </div>
 
-                            @if ($premiumAuthMode === 'credentials')
+                            @if (($premiumAuthMode ?? 'credentials') === 'credentials')
                                 <div class="mb-3">
                                     <label class="form-label small fw-semibold text-dark">{{ __('Registered Buyer Email') }} <span class="text-danger">*</span></label>
                                     <input type="email" wire:model="premiumEmail" class="form-control rounded-3" placeholder="buyer@yourisp.com" required>
