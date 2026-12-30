@@ -50,12 +50,20 @@ class UpdateManagerService
             Cache::forget($cacheKey);
         }
 
-        return Cache::remember($cacheKey, now()->addHours(6), function () {
-            $currentVersion = $this->getCoreCurrentVersion();
-            $repo = $this->getCoreRepository();
+        $cached = Cache::get($cacheKey);
+        if (is_array($cached)) {
+            return $cached;
+        }
 
-            return $this->fetchGitHubReleaseInfo($repo, $currentVersion);
-        });
+        $currentVersion = $this->getCoreCurrentVersion();
+        $repo = $this->getCoreRepository();
+        $result = $this->fetchGitHubReleaseInfo($repo, $currentVersion);
+
+        // Avoid caching transient GitHub/network failures for 6 hours
+        $ttl = !empty($result['error']) ? now()->addMinutes(2) : now()->addHours(6);
+        Cache::put($cacheKey, $result, $ttl);
+
+        return $result;
     }
 
     /**
@@ -68,49 +76,60 @@ class UpdateManagerService
             Cache::forget($cacheKey);
         }
 
-        return Cache::remember($cacheKey, now()->addMinutes(15), function () use ($slug) {
-            $dir = base_path("plugins/{$slug}");
-            $metaFile = "{$dir}/plugin.json";
+        $cached = Cache::get($cacheKey);
+        if (is_array($cached)) {
+            return $cached;
+        }
 
-            if (!file_exists($metaFile)) {
-                return [
-                    'has_update'      => false,
-                    'current_version' => '1.0.0',
-                    'error'           => 'plugin.json not found',
-                ];
-            }
+        $dir = base_path("plugins/{$slug}");
+        $metaFile = "{$dir}/plugin.json";
 
-            $meta = json_decode(file_get_contents($metaFile), true) ?? [];
-            $currentVersion = ltrim(trim($meta['version'] ?? '1.0.0'), 'v');
+        if (!file_exists($metaFile)) {
+            return [
+                'has_update'      => false,
+                'current_version' => '1.0.0',
+                'error'           => 'plugin.json not found',
+            ];
+        }
 
-            // Find repository URL
-            $repoUrl = $meta['repository'] ?? null;
-            if (!$repoUrl && is_dir("{$dir}/.git")) {
+        $meta = json_decode(file_get_contents($metaFile), true) ?? [];
+        $currentVersion = ltrim(trim($meta['version'] ?? '1.0.0'), 'v');
+
+        // Find repository URL
+        $repoUrl = $meta['repository'] ?? null;
+        if (!$repoUrl && is_dir("{$dir}/.git")) {
+            try {
                 $gitUrlResult = Process::path($dir)->run('git config --get remote.origin.url');
                 $repoUrl = trim($gitUrlResult->output());
+            } catch (\Throwable $e) {
+                $repoUrl = null;
             }
+        }
 
-            if (!$repoUrl) {
-                return [
-                    'has_update'      => false,
-                    'current_version' => $currentVersion,
-                    'latest_version'  => $currentVersion,
-                    'error'           => 'No repository URL configured',
-                ];
-            }
+        if (!$repoUrl) {
+            return [
+                'has_update'      => false,
+                'current_version' => $currentVersion,
+                'latest_version'  => $currentVersion,
+                'error'           => 'No repository URL configured',
+            ];
+        }
 
-            $repoSlug = $this->extractRepoSlug($repoUrl);
-            if (!$repoSlug) {
-                return [
-                    'has_update'      => false,
-                    'current_version' => $currentVersion,
-                    'latest_version'  => $currentVersion,
-                    'error'           => 'Not a valid GitHub repository URL',
-                ];
-            }
+        $repoSlug = $this->extractRepoSlug($repoUrl);
+        if (!$repoSlug) {
+            return [
+                'has_update'      => false,
+                'current_version' => $currentVersion,
+                'latest_version'  => $currentVersion,
+                'error'           => 'Not a valid GitHub repository URL',
+            ];
+        }
 
-            return $this->fetchGitHubReleaseInfo($repoSlug, $currentVersion);
-        });
+        $result = $this->fetchGitHubReleaseInfo($repoSlug, $currentVersion);
+        $ttl = !empty($result['error']) ? now()->addMinutes(2) : now()->addMinutes(15);
+        Cache::put($cacheKey, $result, $ttl);
+
+        return $result;
     }
 
     /**
@@ -141,7 +160,7 @@ class UpdateManagerService
         try {
             $check = Process::run('git --version');
             return $check->successful();
-        } catch (Exception $e) {
+        } catch (\Throwable $e) {
             return false;
         }
     }
@@ -156,22 +175,29 @@ class UpdateManagerService
         $baseDir = base_path();
         $repoSlug = $this->getCoreRepository();
 
-        $updateInfo = $this->checkCoreUpdate();
-        $latestTag = $updateInfo['latest_version'] ?? 'main';
+        $updateInfo = $this->checkCoreUpdate(true);
+        $latestTag = ltrim(trim($updateInfo['latest_version'] ?? 'main'), 'v') ?: 'main';
 
         $usedMode = 'git';
         $canUseGit = is_dir("{$baseDir}/.git") && $this->isGitAvailable();
 
         if ($canUseGit) {
             try {
-                $gitPull = Process::path($baseDir)->timeout(180)->run('git pull origin main 2>&1');
+                $gitPull = Process::path($baseDir)->timeout(180)->run('git -c core.fileMode=false pull origin main 2>&1');
                 $outputLogs[] = "=== Git Pull [Core System] ===\n" . $gitPull->output();
 
                 if (!$gitPull->successful()) {
                     $outputLogs[] = "Git pull failed, falling back to direct ZIP package update...";
                     $canUseGit = false;
+                } else {
+                    clearstatcache(true);
+                    $pulledVersion = $this->getCoreCurrentVersion();
+                    if ($latestTag !== 'main' && version_compare($pulledVersion, $latestTag, '<')) {
+                        $outputLogs[] = "Git pull left core at v{$pulledVersion} (expected v{$latestTag}); falling back to direct ZIP package update...";
+                        $canUseGit = false;
+                    }
                 }
-            } catch (Exception $ge) {
+            } catch (\Throwable $ge) {
                 $outputLogs[] = "Git execution failed ({$ge->getMessage()}), falling back to direct ZIP package update...";
                 $canUseGit = false;
             }
@@ -189,7 +215,7 @@ class UpdateManagerService
                 '.git',
                 'node_modules',
             ];
-            $zipSuccess = $this->downloadAndExtractGitHubZip($repoSlug, $latestTag, $baseDir, $outputLogs, $excludes);
+            $zipSuccess = $this->downloadAndExtractGitHubZip($repoSlug, $latestTag, $baseDir, $outputLogs, $excludes, 'version.json');
             if (!$zipSuccess) {
                 return [
                     'success' => false,
@@ -197,6 +223,11 @@ class UpdateManagerService
                     'message' => 'Core system update via ZIP failed.',
                 ];
             }
+        }
+
+        clearstatcache(true);
+        if (function_exists('opcache_reset')) {
+            @opcache_reset();
         }
 
         try {
@@ -223,7 +254,19 @@ class UpdateManagerService
             // Clear update check cache
             Cache::forget('core_system_update_check');
 
+            clearstatcache(true);
             $newVersion = $this->getCoreCurrentVersion();
+
+            if ($latestTag !== 'main' && version_compare($newVersion, $latestTag, '<')) {
+                $outputLogs[] = "Error: Expected v{$latestTag} after update, but version.json is still at v{$newVersion}. Check GitHub release tag or directory write permissions.";
+                return [
+                    'success'     => false,
+                    'output'      => implode("\n\n", $outputLogs),
+                    'new_version' => $newVersion,
+                    'mode'        => $usedMode,
+                    'message'     => "Update downloaded, but local version is still v{$newVersion} instead of v{$latestTag}. Please check file permissions or console output.",
+                ];
+            }
 
             return [
                 'success'     => true,
@@ -232,7 +275,7 @@ class UpdateManagerService
                 'mode'        => $usedMode,
                 'message'     => "System updated successfully to v{$newVersion} (" . ($usedMode === 'git' ? 'Git Diff' : 'cPanel Safe ZIP Merge') . ")!",
             ];
-        } catch (Exception $e) {
+        } catch (\Throwable $e) {
             Log::error("[UpdateManagerService] Core post-update error: {$e->getMessage()}");
             return [
                 'success' => false,
@@ -264,22 +307,22 @@ class UpdateManagerService
         $repoUrl = $meta['repository'] ?? null;
         $repoSlug = $repoUrl ? $this->extractRepoSlug($repoUrl) : null;
 
-        $updateInfo = $this->checkPluginUpdate($slug);
-        $latestTag = $updateInfo['latest_version'] ?? 'main';
+        $updateInfo = $this->checkPluginUpdate($slug, true);
+        $latestTag = ltrim(trim($updateInfo['latest_version'] ?? 'main'), 'v') ?: 'main';
 
         $usedMode = 'git';
         $canUseGit = is_dir("{$dir}/.git") && $this->isGitAvailable();
 
         if ($canUseGit) {
             try {
-                $gitPull = Process::path($dir)->timeout(180)->run('git pull origin main 2>&1');
+                $gitPull = Process::path($dir)->timeout(180)->run('git -c core.fileMode=false pull origin main 2>&1');
                 $outputLogs[] = "=== Git Pull [{$slug}] ===\n" . $gitPull->output();
 
                 if (!$gitPull->successful()) {
                     $outputLogs[] = "Git pull failed, falling back to direct ZIP package update...";
                     $canUseGit = false;
                 }
-            } catch (Exception $ge) {
+            } catch (\Throwable $ge) {
                 $outputLogs[] = "Git execution failed ({$ge->getMessage()}), falling back to direct ZIP package update...";
                 $canUseGit = false;
             }
@@ -296,7 +339,7 @@ class UpdateManagerService
                 ];
             }
 
-            $zipSuccess = $this->downloadAndExtractGitHubZip($repoSlug, $latestTag, $dir, $outputLogs);
+            $zipSuccess = $this->downloadAndExtractGitHubZip($repoSlug, $latestTag, $dir, $outputLogs, [], 'plugin.json');
             if (!$zipSuccess) {
                 return [
                     'success' => false,
@@ -304,6 +347,11 @@ class UpdateManagerService
                     'message' => 'ZIP package update failed for plugin.',
                 ];
             }
+        }
+
+        clearstatcache(true);
+        if (function_exists('opcache_reset')) {
+            @opcache_reset();
         }
 
         try {
@@ -348,19 +396,27 @@ class UpdateManagerService
     /**
      * Download release ZIP archive from GitHub and extract/merge to target directory
      */
-    protected function downloadAndExtractGitHubZip(string $repoSlug, string $tag, string $targetDir, array &$outputLogs, array $excludes = []): bool
-    {
+    protected function downloadAndExtractGitHubZip(
+        string $repoSlug,
+        string $tag,
+        string $targetDir,
+        array &$outputLogs,
+        array $excludes = [],
+        ?string $manifestFile = null
+    ): bool {
         $tempZip = storage_path('app/temp_update_' . uniqid() . '.zip');
         $tempExtractDir = storage_path('app/temp_extract_' . uniqid());
+        $expectedVersion = ltrim(trim($tag), 'v');
 
         try {
-            $candidateUrls = [
-                "https://github.com/{$repoSlug}/archive/refs/tags/v{$tag}.zip",
-                "https://github.com/{$repoSlug}/archive/refs/tags/{$tag}.zip",
-                "https://github.com/{$repoSlug}/archive/refs/heads/main.zip",
-            ];
+            $candidateUrls = [];
+            if ($expectedVersion !== '' && $expectedVersion !== 'main') {
+                $candidateUrls[] = "https://github.com/{$repoSlug}/archive/refs/tags/v{$expectedVersion}.zip";
+                $candidateUrls[] = "https://github.com/{$repoSlug}/archive/refs/tags/{$expectedVersion}.zip";
+            }
+            $candidateUrls[] = "https://github.com/{$repoSlug}/archive/refs/heads/main.zip";
 
-            $downloaded = false;
+            $sourceDir = null;
             $outputLogs[] = "=== Downloading ZIP Package from GitHub [{$repoSlug}] ===";
 
             foreach ($candidateUrls as $url) {
@@ -369,35 +425,61 @@ class UpdateManagerService
                     ->timeout(180)
                     ->get($url);
 
-                if ($response->successful() && strlen($response->body()) > 1000) {
-                    File::ensureDirectoryExists(dirname($tempZip));
-                    file_put_contents($tempZip, $response->body());
-                    $downloaded = true;
-                    $outputLogs[] = "Downloaded package successfully (" . round(strlen($response->body()) / 1024, 1) . " KB).";
-                    break;
+                $body = $response->body();
+                if (!$response->successful() || strlen($body) < 100 || !str_starts_with($body, 'PK')) {
+                    $outputLogs[] = "Skipped URL (HTTP {$response->status()} or non-ZIP payload).";
+                    continue;
                 }
+
+                File::ensureDirectoryExists(dirname($tempZip));
+                file_put_contents($tempZip, $body);
+                $outputLogs[] = "Downloaded package successfully (" . round(strlen($body) / 1024, 1) . " KB).";
+
+                // Extract with ZipArchive
+                $zip = new ZipArchive();
+                if ($zip->open($tempZip) !== true) {
+                    $outputLogs[] = "Warning: Could not open downloaded ZIP archive, trying next source...";
+                    @unlink($tempZip);
+                    continue;
+                }
+
+                if (is_dir($tempExtractDir)) {
+                    File::deleteDirectory($tempExtractDir);
+                }
+                File::ensureDirectoryExists($tempExtractDir);
+                $zip->extractTo($tempExtractDir);
+                $zip->close();
+                @unlink($tempZip);
+
+                // GitHub ZIP archives always contain a root directory (e.g. repo-3.0.2 or repo-main)
+                $subDirs = File::directories($tempExtractDir);
+                $candidateSource = !empty($subDirs) ? $subDirs[0] : $tempExtractDir;
+
+                // Protect against stale release tags pointing to an older commit than $expectedVersion
+                if (
+                    $manifestFile
+                    && $expectedVersion !== ''
+                    && $expectedVersion !== 'main'
+                    && str_contains($url, '/refs/tags/')
+                    && file_exists($candidateSource . DIRECTORY_SEPARATOR . $manifestFile)
+                ) {
+                    $archiveManifest = json_decode(file_get_contents($candidateSource . DIRECTORY_SEPARATOR . $manifestFile), true) ?: [];
+                    $archiveVersion = ltrim(trim((string) ($archiveManifest['version'] ?? '')), 'v');
+                    if ($archiveVersion !== '' && version_compare($archiveVersion, $expectedVersion, '<')) {
+                        $outputLogs[] = "Warning: Tag archive contains stale v{$archiveVersion} (expected v{$expectedVersion}); falling back to next source...";
+                        File::deleteDirectory($tempExtractDir);
+                        continue;
+                    }
+                }
+
+                $sourceDir = $candidateSource;
+                break;
             }
 
-            if (!$downloaded || !file_exists($tempZip)) {
-                $outputLogs[] = "Error: Failed to download release ZIP from GitHub.";
+            if (!$sourceDir || !is_dir($sourceDir)) {
+                $outputLogs[] = "Error: Failed to download a valid release ZIP from GitHub.";
                 return false;
             }
-
-            // Extract with ZipArchive
-            $zip = new ZipArchive();
-            if ($zip->open($tempZip) !== true) {
-                $outputLogs[] = "Error: Could not open downloaded ZIP archive.";
-                return false;
-            }
-
-            File::ensureDirectoryExists($tempExtractDir);
-            $zip->extractTo($tempExtractDir);
-            $zip->close();
-            @unlink($tempZip);
-
-            // GitHub ZIP archives always contain a root directory (e.g. repo-1.0.1 or repo-main)
-            $subDirs = File::directories($tempExtractDir);
-            $sourceDir = !empty($subDirs) ? $subDirs[0] : $tempExtractDir;
 
             $outputLogs[] = "=== Extracting and Applying Update Files ===";
             $this->mergeDirectory($sourceDir, $targetDir, $excludes);
@@ -407,7 +489,7 @@ class UpdateManagerService
             $outputLogs[] = "Update files applied successfully.";
 
             return true;
-        } catch (Exception $e) {
+        } catch (\Throwable $e) {
             $outputLogs[] = "Error during ZIP update: " . $e->getMessage();
             @unlink($tempZip);
             if (is_dir($tempExtractDir)) {
@@ -420,7 +502,7 @@ class UpdateManagerService
     /**
      * Recursively merge files from source to destination directory with exclusions
      */
-    protected function mergeDirectory(string $src, string $dst, array $excludes = []): void
+    protected function mergeDirectory(string $src, string $dst, array $excludes = [], string $relativePrefix = ''): void
     {
         File::ensureDirectoryExists($dst);
         $items = scandir($src);
@@ -430,19 +512,26 @@ class UpdateManagerService
                 continue;
             }
 
-            $srcPath = $src . DIRECTORY_SEPARATOR . $item;
-            $dstPath = $dst . DIRECTORY_SEPARATOR . $item;
+            $relativePath = $relativePrefix === '' ? $item : ($relativePrefix . '/' . $item);
 
-            // Check if item name or relative path matches excludes
-            if (in_array($item, $excludes, true)) {
+            // Check relative path (e.g. "public/storage") or root-level excluded entry (e.g. ".env", "storage", "plugins")
+            if (
+                in_array($relativePath, $excludes, true)
+                || ($relativePrefix === '' && in_array($item, $excludes, true))
+            ) {
                 continue;
             }
 
+            $srcPath = $src . DIRECTORY_SEPARATOR . $item;
+            $dstPath = $dst . DIRECTORY_SEPARATOR . $item;
+
             if (is_dir($srcPath)) {
-                $this->mergeDirectory($srcPath, $dstPath, $excludes);
+                $this->mergeDirectory($srcPath, $dstPath, $excludes, $relativePath);
             } else {
                 File::ensureDirectoryExists(dirname($dstPath));
-                copy($srcPath, $dstPath);
+                if (!@copy($srcPath, $dstPath)) {
+                    throw new Exception("Failed to write updated file [{$relativePath}]. Check directory/file permissions.");
+                }
             }
         }
     }
@@ -459,7 +548,7 @@ class UpdateManagerService
                 $headers['Authorization'] = 'Bearer ' . $token;
             }
 
-            // 1. Check GitHub Releases
+            // 1. Check GitHub Releases (ignore drafts/prereleases and pick highest semver)
             $releaseData = null;
             $releaseTag = '0.0.0';
             $releasesResponse = Http::withHeaders($headers)
@@ -469,8 +558,24 @@ class UpdateManagerService
             if ($releasesResponse->successful()) {
                 $releases = $releasesResponse->json();
                 if (!empty($releases) && is_array($releases)) {
-                    $releaseData = $releases[0];
-                    $releaseTag = ltrim(trim($releaseData['tag_name'] ?? '0.0.0'), 'v');
+                    $publishedReleases = array_values(array_filter($releases, function ($rel) {
+                        return is_array($rel)
+                            && empty($rel['draft'])
+                            && empty($rel['prerelease'])
+                            && !empty($rel['tag_name']);
+                    }));
+
+                    usort($publishedReleases, function ($a, $b) {
+                        return version_compare(
+                            ltrim(trim((string) ($b['tag_name'] ?? '0.0.0')), 'v'),
+                            ltrim(trim((string) ($a['tag_name'] ?? '0.0.0')), 'v')
+                        );
+                    });
+
+                    if (!empty($publishedReleases)) {
+                        $releaseData = $publishedReleases[0];
+                        $releaseTag = ltrim(trim((string) ($releaseData['tag_name'] ?? '0.0.0')), 'v');
+                    }
                 }
             }
 
