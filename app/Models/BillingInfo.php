@@ -45,7 +45,7 @@ class BillingInfo extends Model
 
     public function scopeUnpaid($query)
     {
-        return $query->where('paid_amount', 0.00);
+        return $query->where('due_amount', '>', 0.00);
     }
 
     public function scopePaid($query)

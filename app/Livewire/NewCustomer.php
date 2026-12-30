@@ -149,7 +149,7 @@ class NewCustomer extends Component
             'service' => 'nullable|required_with:router_name',
             'interface' => 'nullable|required_if:service,static',
             'ip_address' => 'nullable|required_if:service,static|ip',
-            'bandwidth' => 'nullable|required_if:service,static|regex:/^\d+(M|K)\/\d+(M|K)$/',
+            'bandwidth' => ['nullable', 'required_if:service,static', 'regex:/^\d+[KMGkmg]\/\d+[KMGkmg]$/'],
             'caller_id' => 'nullable|mac_address',
             'queue_name' => 'nullable|required_if:service,static|string|max:25',
             'profile' => 'nullable|required_if:service,pppoe|string|max:25',
@@ -217,7 +217,7 @@ class NewCustomer extends Component
         if (in_array($value, ['monthly_rent', 'due_amount', 'additional_charge', 'discount', 'advance', 'vat']) || $value == 'package_name') {
             $subtotal = (float) $this->monthly_rent + (float) $this->due_amount + (float) $this->additional_charge;
             $vatAmount = ($subtotal * (float) $this->vat) / 100;
-            $this->total_amount = $subtotal + $vatAmount - ((float) $this->advance + (float) $this->discount);
+            $this->total_amount = max(0.0, round($subtotal + $vatAmount - ((float) $this->advance + (float) $this->discount), 2));
         }
     }
 
@@ -394,7 +394,7 @@ class NewCustomer extends Component
                             if ($this->service === 'static') {
                                 $targetRules['interface'] = 'required';
                                 $targetRules['ip_address'] = 'required|ip';
-                                $targetRules['bandwidth'] = 'required|regex:/^\d+(M|K)\/\d+(M|K)$/';
+                                $targetRules['bandwidth'] = ['required', 'regex:/^\d+[KMGkmg]\/\d+[KMGkmg]$/'];
                                 $targetRules['queue_name'] = 'required|string|max:25';
                             } elseif ($this->service === 'pppoe') {
                                 $targetRules['profile'] = 'required|string|max:25';
@@ -508,32 +508,39 @@ class NewCustomer extends Component
             }
 
             $pppUser = null;
-            if (auth()->user()->can('mikrotik-user-create')) {
-                // create ppp_user table record
-                $pppUserCheck = PPPSecrets::where('username', $this->username)->orwhere('username', $this->queue_name)->first();
+            if (auth()->user()->can('mikrotik-user-create') && $this->router_name) {
+                $secretUsername = ($this->service === 'static')
+                    ? ($this->queue_name ?: $this->username)
+                    : ($this->username ?: $this->queue_name);
 
-                // Check if this PPP user is already linked to a customer
+                // create ppp_user table record (scoped to router_name + resolved username)
+                $pppUserCheck = ! empty($secretUsername)
+                    ? PPPSecrets::where('router_name', $this->router_name)
+                        ->where('username', $secretUsername)
+                        ->first()
+                    : null;
+
+                // Check if this PPP/Static user is already linked to a customer
                 if ($pppUserCheck && CustomersInfo::where('ppp_user_id', $pppUserCheck->id)->exists()) {
-                    $this->dispatch('customerError', 'This PPP user is already linked to a customer', 'error');
-                    throw new \Exception('This PPP user is already linked to a customer.');
+                    $this->dispatch('customerError', 'This PPP/Static user is already linked to a customer', 'error');
+                    throw new \Exception('This PPP/Static user is already linked to a customer.');
                 }
 
                 if ($pppUserCheck) {
                     $pppUser = $pppUserCheck;
                 } else {
-                    if ($this->router_name) {
-                        $pppUser = new PPPSecrets;
-                        $pppUser->router_name = $this->router_name;
-                        $pppUser->username = ($this->username != '') ? $this->username : $this->queue_name;
-                        $pppUser->password = $this->password;
-                        $pppUser->service = $this->service;
-                        $pppUser->profile = ($this->profile != '') ? $this->profile : $this->interface;
-                        $pppUser->bandwidth = $this->bandwidth;
-                        $pppUser->comment = $this->comment;
-                        $pppUser->caller_id = $this->caller_id;
-                        $pppUser->ppp_remote_ip = ($this->ppp_remote_ip != '') ? $this->ppp_remote_ip : $this->ip_address;
-                        $pppUser->save();
-                    }
+                    $pppUser = new PPPSecrets;
+                    $pppUser->router_name = $this->router_name;
+                    $pppUser->username = $secretUsername;
+                    $pppUser->password = ($this->password !== null && $this->password !== '') ? $this->password : '-';
+                    $pppUser->service = $this->service ?: '-';
+                    $pppUser->profile = ! empty($this->profile) ? $this->profile : (! empty($this->interface) ? $this->interface : '-');
+                    $pppUser->bandwidth = $this->bandwidth;
+                    $pppUser->comment = $this->comment;
+                    $pppUser->caller_id = $this->caller_id;
+                    $pppUser->status = 'pending';
+                    $pppUser->ppp_remote_ip = ! empty($this->ppp_remote_ip) ? $this->ppp_remote_ip : $this->ip_address;
+                    $pppUser->save();
                 }
             }
 

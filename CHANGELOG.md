@@ -4,6 +4,38 @@ All notable changes to the **ISP Mikrotik Billing** project will be documented i
 
 ---
 
+## [v3.0.3] - 2026-12-30 - Monthly & Advance Billing Fixes, Extra Days Activation Modal, Full Static IP Support & Free Customer Automation
+
+### 💳 Monthly & Advance Billing Reliability
+- **Fixed Inactive Customer Phantom Billing:** `ScheduledTasksController::createMonthlyBill()` no longer charges recurring monthly rent for unbilled `inactive`, `disable`, `pending`, or `free` customers without `continue_bill`, while preserving idempotent mid-month deactivation settlement and skipping soft-deleted customers.
+- **Fixed Advance Double-Charging & Negative Dues:** `generateBillForActivation()` now preserves opening advance credit cleanly across month-end reconciliation, preserves pre-activation current-month collections and discounts, subtracts missed-month collections during disabled backfill, and clamps `total_amount`/`due_amount` to `>= 0` across billing forms.
+- **Fixed Unpaid Scope & Address Property Crash:** Updated `BillingInfo::scopeUnpaid()` to check `due_amount > 0` (covering partial payments cleanly) and fixed the `Undefined property: stdClass::$input_type_test` crash across Customer Summary, Payment Collection, and Collection Edit views.
+
+### ⚡ Enable Customer & Extra Days Bill Modal (Admin & Reseller)
+- **Pro-Rata Extra Days Billing (`ProRataBridgeService`):** Added plain-language activation billing options (**Normal Enable**, **Extra Days Only**, and **Extra + Full Month**) so customers returning mid-cycle can be billed accurately for gap days while keeping their fixed billing cycle day intact with zero double-billing on the 1st of the month.
+- **Compact Native Bootstrap 5 Modal (`HandlesEnableCustomerModal`):** Built a single-screen, scroll-free native modal with Bootstrap `btn-check` toggle buttons, live-editable **Auto Disable Date**, **Auto Disable Month**, **Auto Disable** On/Off toggle, **Package** selector with auto-fill + custom editable **Monthly Bill**, two-way synced **Extra Days Charge / Total**, and optional **Collect Cash Now**.
+- **Unified Pending Workflow & Permission-Based Reseller Activation:** Assigning PPPoE or Static IP in `Edit Customer` now creates disabled router entries and moves customers to `pending` (preserving existing fixed cycle dates), removes the direct `Active` status bypass from `Edit Customer`, and gives Resellers the Enable button/modal strictly based on `enable-customer` / `enable-pending-customer` permissions.
+
+### 🌐 Static IP End-to-End Bug Fixes & Free Customer Automation
+- **Fixed Static IP Lifecycle Everywhere:** Fixed the broken pipe-delimited `bandwidth` regex (`(M|K)` → array rule `[KMGkmg]`) that crashed Static IP forms in `EditCustomer` and `NewCustomer`, added service-aware MikroTik helpers (`enableCustomerConnection`, `disableCustomerConnection`, `removeCustomerConnection`) so Static IP customers always use `/queue simple` instead of `/ppp secret`, fixed NULL password DB errors, linked `ppp_user_id`, fixed Static inline edits (`target`, `max-limit`, `name`, `comment`), and fixed `Profile / Interface` dropdown loading.
+- **Free Customer Auto Rules:** Marking a customer as `free` automatically resets `monthly_rent` to `0` (recalculating totals and syncing current-month `PaymentSummary`); adding a positive `monthly_rent` to a `free` customer via Bill Update or Edit Customer automatically converts them back to `active` and syncs their current-month bill.
+
+### 💳 মাসিক ও অ্যাডভান্স বিলিং ফিক্স (Monthly & Advance Billing Reliability)
+- **Inactive কাস্টমারের অযথা বিল বন্ধ:** `ScheduledTasksController::createMonthlyBill()` এখন `continue_bill` বন্ধ থাকা `inactive`, `disable`, `pending` বা `free` কাস্টমারদের ওপর নতুন মাসিক ভাড়া চার্জ করবে না; মাসের মাঝখানে বন্ধ হওয়া কাস্টমারদের হিসাব একবারই সঠিকভাবে সেটেল হবে এবং ডিলিট করা কাস্টমার স্কিপ হবে।
+- **অ্যাডভান্স ডাবল-চার্জ ও নেগেটিভ ডিউ ফিক্স:** `generateBillForActivation()` এখন ওপেনিং অ্যাডভান্স ব্যালেন্স ঠিক রেখে মাস শেষে ডাবল-চার্জ রোধ করে, অ্যাক্টিভেশনের আগের চলতি মাসের কালেকশন ও ডিসকাউন্ট সংরক্ষণ করে, এবং `total_amount` / `due_amount` শূন্যের নিচে নামতে দেয় না।
+- **আংশিক পেমেন্ট স্কোপ ও ঠিকানা এরর ফিক্স:** `BillingInfo::scopeUnpaid()` এখন `due_amount > 0` অনুযায়ী চেক করে এবং Customer Summary, Payment Collection ও Collection Edit ভিউতে `Undefined property: stdClass::$input_type_test` এরর সমাধান করা হয়েছে।
+
+### ⚡ Enable Customer ও Extra Days বিল মোডাল (অ্যাডমিন ও রিসেলার)
+- **বাড়তি দিনের বিলিং (`ProRataBridgeService`):** সহজ ভাষায় ৩টি অ্যাক্টিভেশন অপশন (**Normal Enable**, **Extra Days Only**, **Extra + Full Month**) যুক্ত করা হয়েছে, যাতে মাসের মাঝখানে বা শেষে ফিরে আসা কাস্টমারদের বাড়তি দিনের চার্জ নিয়ে ফিক্সড সাইকেল ডেট ঠিক রাখা যায় এবং মাসের ১ তারিখে ডাবল বিল না হয়।
+- **কমপ্যাক্ট নেটিভ Bootstrap 5 মোডাল (`HandlesEnableCustomerModal`):** স্ক্রল-মুক্ত এক স্ক্রিনের ক্লিন মোডালে Bootstrap `btn-check` বাটন, লাইভ এডিটেবল **Auto Disable Date**, **Auto Disable Month**, **Auto Disable (On/Off)**, **Package** সিলেকশনসহ ম্যানুয়ালি এডিটেবল **Monthly Bill**, ২-ওয়ে সিঙ্কড **Extra Days Charge / Total** এবং **Collect Cash Now** সুবিধা যুক্ত করা হয়েছে।
+- **ইউনিফায়েড Pending ফ্লো ও রিসেলার পারমিশন:** `Edit Customer` থেকে PPPoE বা Static IP সেভ করলে রাউটারে `disabled=yes` হয়ে কাস্টমার `pending`-এ চলে যাবে (পুরোনো সাইকেল ডেট অক্ষুণ্ণ রেখে), `Edit Customer` থেকে সরাসরি `Active` অপশন সরানো হয়েছে, এবং রিসেলাররা `enable-customer` / `enable-pending-customer` পারমিশনের ভিত্তিতেই Enable বাটন ব্যবহার করতে পারবেন।
+
+### 🌐 Static IP সম্পূর্ণ বাগ ফিক্স ও Free কাস্টমার অটোমেশন
+- **Static IP-এর সকল বাগ সমাধান:** `EditCustomer` ও `NewCustomer`-এ `bandwidth` ভ্যালিডেশন রেজেক্স ক্র্যাশ (`(M|K)` → অ্যারে রুল `[KMGkmg]`), NULL পাসওয়ার্ড DB এরর ও `ppp_user_id` লিংক ফিক্স করা হয়েছে। সার্ভিস-অ্যাওয়্যার MikroTik হেল্পারের মাধ্যমে Static IP কাস্টমারের এনাবল, ডিজেবল, এডিট ও ডিলিট সব জায়গায় `/queue simple` সঠিকভাবে কাজ করবে এবং `Profile / Interface` ড্রপডাউন বাগ ঠিক করা হয়েছে।
+- **Free কাস্টমার অটো রুল:** কোনো কাস্টমারকে `free` করলে তার `monthly_rent` স্বয়ংক্রিয়ভাবে `0` হয়ে যাবে; আর কোনো `free` কাস্টমারের মাসিক বিল (`monthly_rent > 0`) যোগ করলে (Bill Update বা Edit Customer থেকে) কাস্টমার স্বয়ংক্রিয়ভাবে `active` হয়ে চলতি মাসের বিল সিঙ্ক হয়ে যাবে।
+
+---
+
 ## [v3.0.2] - 2026-12-30 - Configurable Customer Search Statuses, Server-Side Customer List Performance & Avatar Polish
 
 ### 🔍 Configurable Per-Page Customer Search Status Filter

@@ -690,8 +690,12 @@ class MikrotikController extends Controller
                 if ($secret && $secret->profile) {
                     $this->updatePPPSecret($routerName, $username, 'profile', $secret->profile);
                 }
-                // Kick session to apply enable+profile
-                $this->singleWrite($routerName, "/ppp active remove [find name={$quotedUser}]");
+                // Kick session to apply enable+profile (non-critical if user is offline)
+                try {
+                    $this->singleWrite($routerName, "/ppp active remove [find name={$quotedUser}]");
+                } catch (\Exception $kickEx) {
+                    \Log::debug('togglePPPSecret active session removal skipped: '.$kickEx->getMessage());
+                }
             }
         } catch (\Exception $e) {
             NotificationLogs::create([
@@ -775,6 +779,60 @@ class MikrotikController extends Controller
     public function updatePPPSecret(string $routerName, string $username, string $field, string $value): void
     {
         $this->singleWrite($routerName, '/ppp secret set '.$field.'='.$this->mtQuote($value).' [find name='.$this->mtQuote($username).']');
+    }
+
+    /**
+     * Service-aware helper to enable either a PPPoE secret or a Static IP simple queue.
+     */
+    public function enableCustomerConnection(int|string $customerID, PPPSecrets $pppUser): void
+    {
+        if (empty($pppUser->router_name) || empty($pppUser->username)) {
+            return;
+        }
+
+        if ($pppUser->service === 'static') {
+            $this->toggleSimpleQueue($pppUser->router_name, $pppUser->username, true);
+
+            return;
+        }
+
+        $this->enablePPPSecret($customerID, $pppUser->router_name, $pppUser->username);
+    }
+
+    /**
+     * Service-aware helper to disable either a PPPoE secret or a Static IP simple queue.
+     */
+    public function disableCustomerConnection(int|string $customerID, PPPSecrets $pppUser, bool $logFallback = true): string
+    {
+        if (empty($pppUser->router_name) || empty($pppUser->username)) {
+            return 'skipped';
+        }
+
+        if ($pppUser->service === 'static') {
+            $this->toggleSimpleQueue($pppUser->router_name, $pppUser->username, false);
+
+            return 'static';
+        }
+
+        return $this->disablePPPSecret($customerID, $pppUser->router_name, $pppUser->username, $logFallback);
+    }
+
+    /**
+     * Service-aware helper to remove either a PPPoE secret or a Static IP simple queue.
+     */
+    public function removeCustomerConnection(int|string $customerID, PPPSecrets $pppUser): void
+    {
+        if (empty($pppUser->router_name) || empty($pppUser->username)) {
+            return;
+        }
+
+        if ($pppUser->service === 'static') {
+            $this->removeSimpleQueue($pppUser->router_name, $pppUser->username);
+
+            return;
+        }
+
+        $this->removePPPSecret($customerID, $pppUser->router_name, $pppUser->username);
     }
 
     // =========================================================================

@@ -136,6 +136,8 @@
             </div>
         </div>
     @endif
+
+    @include('livewire.partials.enable-customer-modal')
 </div>
 
 @push('styles')
@@ -552,6 +554,10 @@
                     $('#all_active_list').prop('checked', true);
                     reloadWithCurrentFilters();
                 });
+
+                window.confirmEnableCustomer = function(encryptedId) {
+                    Livewire.dispatch('open-enable-modal', { id: encryptedId });
+                };
 
                 window.confirmDeleteCustomer = function(encryptedId) {
                     Swal.fire({

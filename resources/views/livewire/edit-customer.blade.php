@@ -339,7 +339,7 @@
                                                     />
                                                     <div class="text-end">
                                                         <button type="submit" class="btn btn-sm btn-outline-success">{{ __('Save') }}</button>
-                                                        <button wire:click="resetPPPUser" class="btn btn-sm btn-outline-secondary">{{ __('Reset') }}</button>
+                                                        <button type="button" wire:click="resetPPPUser" class="btn btn-sm btn-outline-secondary">{{ __('Reset') }}</button>
                                                     </div>
                                                 </form>
                                             </td>
@@ -387,11 +387,16 @@
                                                             @endforeach
                                                         </select>
                                                     @elseif ($field === 'profile')
+                                                        @php
+                                                            $profileDropdownOptions = ($fields['pppUser']['service'] ?? '') === 'static'
+                                                                ? ($interfaceNames ?? [])
+                                                                : ($profileNames ?? []);
+                                                        @endphp
                                                         <select x-model="tempValue['pppUser.{{ $field }}']"
                                                             class="form-control form-control-sm h-50">
                                                             <option value="">{{ __('Select') }} {{ ucwords(str_replace('_', ' ', $field)) }}</option>
-                                                            @foreach ($interfaceNames as $interfaceName)
-                                                                <option value="{{ $interfaceName }}">{{ $interfaceName }}</option>
+                                                            @foreach ($profileDropdownOptions as $optionItem)
+                                                                <option value="{{ $optionItem }}">{{ $optionItem }}</option>
                                                             @endforeach
                                                         </select>
                                                     @elseif ($field === 'auto_disable_date')
@@ -485,7 +490,6 @@
                                                             class="form-control form-control-sm h-50">
                                                         <option value="">{{ $field === 'reseller_id' ? __('No Reseller (Admin)') : (__('Select') . ' ' . __(ucwords(str_replace('_', ' ', $field)))) }}</option>
                                                         @if($field === 'status')
-                                                            <option value="active">{{ __('Active') }}</option>
                                                             <option value="disable">{{ __('Temporary Disable') }}</option>
                                                             @if(!auth()->user()->hasRole('Reseller'))
                                                                 <option value="free">{{ __('Free') }}</option>

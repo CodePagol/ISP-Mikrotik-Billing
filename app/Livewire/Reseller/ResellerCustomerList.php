@@ -2,6 +2,8 @@
 
 namespace App\Livewire\Reseller;
 
+use App\Http\Controllers\MikrotikController;
+use App\Livewire\Concerns\HandlesEnableCustomerModal;
 use App\Models\CustomersInfo;
 use App\Models\RouterList;
 use Carbon\Carbon;
@@ -12,6 +14,8 @@ use Yajra\DataTables\Facades\DataTables;
 
 class ResellerCustomerList extends Component
 {
+    use HandlesEnableCustomerModal;
+
     public $editingCustomerId = null;
 
     public $routers = [];
@@ -171,6 +175,8 @@ class ResellerCustomerList extends Component
                 'billing_infos.auto_disable_month as bill_auto_disable_month',
             ]);
 
+        $canEnable = hasAccess([], ['enable-customer', 'enable-pending-customer']);
+
         return DataTables::eloquent($data)
             ->filter(function ($query) use ($searchValue, $applySearch) {
                 if ($searchValue !== '') {
@@ -281,12 +287,18 @@ class ResellerCustomerList extends Component
                        '<div class="text-primary fw-bold" style="font-size: 0.75rem"><i class="bi bi-calendar-x me-1"></i>'.$disableDate.'</div>'.
                        '<div class="text-muted" style="font-size: 0.7rem">Ext: '.(int) ($row->bill_auto_disable_month ?? 0).' Mon</div>';
             })
-            ->addColumn('action', function ($row) {
+            ->addColumn('action', function ($row) use ($canEnable) {
                 $encryptedId = encrypt($row->customer_unique_id);
-                $delete_btn = '<button onclick="confirmDeleteCustomer(\''.$encryptedId.'\')" class="btn btn-danger"><i class="bi bi-trash"></i></button>';
-                $customers_edit_btn = '<button onclick="Livewire.dispatch(\'open-edit-customer\', { id: \''.$encryptedId.'\' })" class="edit btn btn-primary"><i class="bi bi-pencil-square"></i></button>';
+                $btns = '<div class="action-btns d-flex justify-content-center">';
+                $btns .= '<button onclick="Livewire.dispatch(\'open-edit-customer\', { id: \''.$encryptedId.'\' })" class="edit btn btn-primary"><i class="bi bi-pencil-square"></i></button>';
 
-                return '<div class="action-btns d-flex justify-content-center">'.$customers_edit_btn.$delete_btn.'</div>';
+                if (($row->status === 'pending' || $row->status === 'disable') && $canEnable) {
+                    $btns .= '<button onclick="confirmEnableCustomer(\''.$encryptedId.'\')" class="btn btn-success"><i class="bi bi-power"></i></button>';
+                }
+
+                $btns .= '<button onclick="confirmDeleteCustomer(\''.$encryptedId.'\')" class="btn btn-danger"><i class="bi bi-trash"></i></button>';
+
+                return $btns.'</div>';
             })
             ->editColumn('ppp_username', fn ($row) => (string) ($row->ppp_username ?? ''))
             ->editColumn('ppp_router_name', fn ($row) => (string) ($row->ppp_router_name ?? ''))
@@ -358,10 +370,9 @@ class ResellerCustomerList extends Component
             $pppUser = $customerDelete->pppUser;
             if ($pppUser) {
                 if (! empty($pppUser->router_name)) {
-                    app(\App\Http\Controllers\MikrotikController::class)->removePPPSecret(
+                    app(MikrotikController::class)->removeCustomerConnection(
                         $decryptedId,
-                        $pppUser->router_name,
-                        $pppUser->username
+                        $pppUser
                     );
                 }
                 $pppUser->delete();
@@ -388,5 +399,28 @@ class ResellerCustomerList extends Component
     {
         $this->editingCustomerId = null;
         $this->dispatch('customer-action-done');
+    }
+
+    protected function canEnableCustomers(): bool
+    {
+        return (bool) auth()->user()?->reseller && hasAccess([], ['enable-customer', 'enable-pending-customer']);
+    }
+
+    protected function findCustomerForEnable(string $uniqueId): ?CustomersInfo
+    {
+        $reseller = auth()->user()?->reseller;
+        if (! $reseller) {
+            return null;
+        }
+
+        return CustomersInfo::where('reseller_id', $reseller->id)
+            ->where('customer_unique_id', $uniqueId)
+            ->with(['billing', 'pppUser'])
+            ->first();
+    }
+
+    protected function inactiveEnableWarningMessage(): string
+    {
+        return 'Inactive customers must be assigned an IP/PPPoE user by Admin first.';
     }
 }

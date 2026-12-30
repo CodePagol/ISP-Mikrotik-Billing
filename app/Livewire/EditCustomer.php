@@ -15,7 +15,9 @@ use App\Models\Reseller;
 use App\Models\RouterList;
 use App\Models\User;
 use App\Rules\ValidPhoneDigits;
+use App\Services\ProRataBridgeService;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -136,24 +138,40 @@ class EditCustomer extends Component
     {
         if ($this->fields['pppUser']['router_name'] ?? false) {
             $routerName = $this->fields['pppUser']['router_name'];
+            $service = $this->fields['pppUser']['service'] ?? 'pppoe';
 
             // Router details
             $router = RouterList::where('router_name', $routerName)->first();
 
             if ($router && $router->action === 'connected') {
-                // Clear profileNames before updating (fix: was incorrectly writing to interfaceNames)
-                $this->profileNames = [];
-
-                $results = app(MikrotikController::class)->singleRead(
-                    $routerName,
-                    '/ppp/profile/print',
-                    '/ppp profile print without-paging terse'
-                );
-
-                foreach ($results as $item) {
-                    if (is_array($item) && isset($item['name'])) {
-                        $this->profileNames[] = $item['name'];
+                try {
+                    if ($service === 'static') {
+                        $this->interfaceNames = [];
+                        $results = app(MikrotikController::class)->singleRead(
+                            $routerName,
+                            '/interface/print',
+                            '/interface print without-paging terse where type="ether" or type="vlan"'
+                        );
+                        foreach ($results as $item) {
+                            if (is_array($item) && isset($item['name'])) {
+                                $this->interfaceNames[] = $item['name'];
+                            }
+                        }
+                    } else {
+                        $this->profileNames = [];
+                        $results = app(MikrotikController::class)->singleRead(
+                            $routerName,
+                            '/ppp/profile/print',
+                            '/ppp profile print without-paging terse'
+                        );
+                        foreach ($results as $item) {
+                            if (is_array($item) && isset($item['name'])) {
+                                $this->profileNames[] = $item['name'];
+                            }
+                        }
                     }
+                } catch (\Throwable $e) {
+                    \Log::debug('EditCustomer loadInterfaceNames skipped: '.$e->getMessage());
                 }
             }
         }
@@ -278,7 +296,8 @@ class EditCustomer extends Component
 
     public function resetPPPUser()
     {
-        $this->auto_disable_date = $this->ip_address = $this->interface = $this->queue_name = $this->profile = $this->username = $this->password = $this->ppp_remote_ip = $this->caller_id = $this->bandwidth = $this->service = null;
+        $this->router_name = $this->ip_address = $this->interface = $this->queue_name = $this->profile = $this->username = $this->password = $this->ppp_remote_ip = $this->caller_id = $this->bandwidth = $this->service = $this->comment = null;
+        $this->interfaceNames = $this->profileNames = [];
     }
 
     public function deletePPPUser()
@@ -288,20 +307,28 @@ class EditCustomer extends Component
         }
         $customer = CustomersInfo::where('customer_unique_id', decrypt($this->customerId))->with('pppUser')->first();
 
-        // Remove PPP secret from router using the correct [find name=...] selector
-        try {
-            app(MikrotikController::class)->singleWrite(
-                $customer->pppUser->router_name,
-                '/ppp secret remove [find name="'.$customer->pppUser->username.'"]'
-            );
-        } catch (\Exception $routerEx) {
-            // Log but continue — user may have already been removed from router
-            \Log::warning('deletePPPUser router error: '.$routerEx->getMessage());
-            flash()->warning('Router warning: '.$routerEx->getMessage().'. Cleaning up database record.');
+        if (! $customer) {
+            flash()->error('Customer not found.');
+
+            return;
+        }
+
+        // Remove PPPoE secret or Static IP simple queue from router
+        if ($customer->pppUser && ! empty($customer->pppUser->router_name)) {
+            try {
+                app(MikrotikController::class)->removeCustomerConnection(
+                    $customer->customer_unique_id,
+                    $customer->pppUser
+                );
+            } catch (\Exception $routerEx) {
+                // Log but continue — user may have already been removed from router
+                \Log::warning('deletePPPUser router error: '.$routerEx->getMessage());
+                flash()->warning('Router warning: '.$routerEx->getMessage().'. Cleaning up database record.');
+            }
         }
 
         // Always clean up the database record regardless of router outcome
-        PPPSecrets::where('id', $this->ppp_user_id)->first()->delete();
+        PPPSecrets::where('id', $this->ppp_user_id)->delete();
         if($customer->reseller_id != null) {
             $resellerName = $customer->reseller?->user?->name ?? 'N/A';
             if ($customer->reseller?->company) {
@@ -321,13 +348,14 @@ class EditCustomer extends Component
                         'customer_status' => $customer->status,
                     ],
                 ])
-                ->log("Deleted PPP User for customer {$customer->customer_name} (ID: {$customer->customer_unique_id}) and unmapped from reseller {$resellerName}.");
+                ->log("Deleted PPP/Static User for customer {$customer->customer_name} (ID: {$customer->customer_unique_id}) and unmapped from reseller {$resellerName}.");
         }
         $customer->update([
             'status' => 'inactive',
+            'ppp_user_id' => null,
             'reseller_id' => null,
         ]);
-        flash()->warning('Customer PPP User deleted successfully!');
+        flash()->warning('Customer PPP/Static User deleted successfully!');
         $this->ppp_user_id = null;
         $this->loadCustomerData($this->customerId);
     }
@@ -339,15 +367,16 @@ class EditCustomer extends Component
                 'service' => $this->service,
                 'router_name' => $this->router_name,
             ];
-            // Proceed only if service is static and router_name is set
-            // auto disable date will be set only if router_name is set
+            // Preserve customer's existing billing cycle auto_disable_date; only default when empty
             $normalizedRouterName = ! empty($this->router_name) ? $this->router_name : null;
             if ($normalizedRouterName) {
                 $this->auto_disable = true;
-                $this->auto_disable_date = now()->addDays(30)->format('Y-m-d');
+                if (empty($this->auto_disable_date)) {
+                    $this->auto_disable_date = now()->addDays(30)->format('Y-m-d');
+                }
             } else {
                 $this->auto_disable = false;
-                $this->auto_disable_date = $this->ip_address = $this->interface = $this->queue_name = $this->profile = $this->username = $this->password = $this->ppp_remote_ip = $this->caller_id = $this->bandwidth = $this->service = null;
+                $this->ip_address = $this->interface = $this->queue_name = $this->profile = $this->username = $this->password = $this->ppp_remote_ip = $this->caller_id = $this->bandwidth = $this->service = null;
             }
             // Proceed only if service is static and router_name is set than fetch interfaces and profile
             if ($this->service == 'static' && $normalizedRouterName) {
@@ -397,7 +426,7 @@ class EditCustomer extends Component
                 return;
             } else {
                 $this->interfaceNames = $this->profileNames = [];
-                $this->auto_disable_date = $this->ip_address = $this->queue_name = $this->username = $this->password = $this->ppp_remote_ip = $this->caller_id = $this->bandwidth = $this->service = null;
+                $this->ip_address = $this->queue_name = $this->username = $this->password = $this->ppp_remote_ip = $this->caller_id = $this->bandwidth = $this->service = null;
 
                 return;
             }
@@ -411,7 +440,7 @@ class EditCustomer extends Component
             'service' => 'nullable|required_with:router_name',
             'interface' => 'nullable|required_if:service,static',
             'ip_address' => 'nullable|required_if:service,static|ip',
-            'bandwidth' => 'nullable|required_if:service,static|regex:/^\d+(M|K)\/\d+(M|K)$/',
+            'bandwidth' => ['nullable', 'required_if:service,static', 'regex:/^\d+[KMGkmg]\/\d+[KMGkmg]$/'],
             'caller_id' => 'nullable|mac_address',
             'queue_name' => 'nullable|required_if:service,static|string|max:25',
             'profile' => 'nullable|required_if:service,pppoe|string|max:25',
@@ -450,109 +479,180 @@ class EditCustomer extends Component
         if (auth()->user()->hasRole('Reseller')) {
             abort(403, 'Unauthorized action.');
         }
+
         try {
             $this->validate();
 
+            try {
+                $customerId = decrypt($this->customerId);
+            } catch (\Exception $e) {
+                flash()->error('Invalid Customer ID!');
+
+                return;
+            }
+
+            $mtCtrl = app(MikrotikController::class);
+
             if ($this->service == 'pppoe') {
-                try {
-                    $pppUserCheck = PPPSecrets::where('router_name', $this->router_name)->where('username', $this->username)->first();
+                $pppUserCheck = PPPSecrets::where('router_name', $this->router_name)
+                    ->where('username', $this->username)
+                    ->first();
 
-                    if ($pppUserCheck) {
-                        // Check if the same PPP user ID is already linked to another customer
-                        $isUsed = CustomersInfo::where('ppp_user_id', $pppUserCheck->id);
+                if ($pppUserCheck) {
+                    $isUsed = CustomersInfo::where('ppp_user_id', $pppUserCheck->id)
+                        ->where('customer_unique_id', '!=', $customerId)
+                        ->first();
 
-                        if ($isUsed->exists()) {
-                            flash()->error('This PPP User ID is already assigned to another customer.'.$isUsed->first()->customer_name.' ('.$isUsed->first()->customer_unique_id.') !');
-
-                            return;
-                        }
-                    }
-
-                    // Build and execute PPP secret add via pooled/cached controller
-                    if ($this->ppp_remote_ip != '') {
-                        $cmd = "/ppp secret add name=\"{$this->username}\" password=\"{$this->password}\" service=\"{$this->service}\" profile=\"{$this->profile}\" comment=\"{$this->comment}\" remote-address=\"{$this->ppp_remote_ip}\" caller-id=\"{$this->caller_id}\"";
-                    } else {
-                        $cmd = "/ppp secret add name=\"{$this->username}\" password=\"{$this->password}\" service=\"{$this->service}\" profile=\"{$this->profile}\" comment=\"{$this->comment}\" caller-id=\"{$this->caller_id}\"";
-                    }
-
-                    app(MikrotikController::class)->singleWrite($this->router_name, $cmd);
-
-                    // Router write succeeded — persist to database
-                    try {
-                        $customerId = decrypt($this->customerId);
-                    } catch (\Exception $e) {
-                        flash()->error('Invalid Customer ID!');
+                    if ($isUsed) {
+                        flash()->error('This PPP User ID is already assigned to another customer. '.$isUsed->customer_name.' ('.$isUsed->customer_unique_id.') !');
 
                         return;
                     }
+                }
 
-                    // Create or fetch the PPP User record
-                    $pppUser = PPPSecrets::firstOrCreate(
+                // Create PPP secret disabled on router (customer moves to Pending until enabled via button)
+                $cmd = '/ppp secret add name='.$mtCtrl->mtQuote($this->username)
+                    .' password='.$mtCtrl->mtQuote($this->password)
+                    .' service='.$mtCtrl->mtQuote($this->service)
+                    .' profile='.$mtCtrl->mtQuote($this->profile)
+                    .' comment='.$mtCtrl->mtQuote($this->comment)
+                    .' caller-id='.$mtCtrl->mtQuote($this->caller_id);
+                if (! empty($this->ppp_remote_ip)) {
+                    $cmd .= ' remote-address='.$mtCtrl->mtQuote($this->ppp_remote_ip);
+                }
+                $cmd .= ' disabled=yes';
+
+                try {
+                    $mtCtrl->singleWrite($this->router_name, $cmd);
+                } catch (\Exception $e) {
+                    flash()->error('Router '.$e->getMessage().' is not connected!');
+
+                    return;
+                }
+
+                DB::beginTransaction();
+                try {
+                    $pppUser = PPPSecrets::updateOrCreate(
                         ['router_name' => $this->router_name, 'username' => $this->username],
                         [
-                            'password' => $this->password,
+                            'password' => ($this->password !== null && $this->password !== '') ? $this->password : '-',
                             'service' => $this->service,
-                            'profile' => $this->profile,
+                            'profile' => ! empty($this->profile) ? $this->profile : '-',
                             'comment' => $this->comment,
                             'caller_id' => $this->caller_id,
-                            'status' => 'active',
+                            'status' => 'pending',
                             'ppp_remote_ip' => ! empty($this->ppp_remote_ip) ? $this->ppp_remote_ip : $this->ip_address,
                         ]
                     );
 
-                    // Update Billing Info
-                    BillingInfo::where('customer_bill_unique_id', $customerId)->update([
-                        'auto_disable_date' => $this->auto_disable_date ? Carbon::parse($this->auto_disable_date) : Carbon::now()->addDays(30),
-                    ]);
-
-                    // Update Customer Info if PPP user is created successfully
-                    if ($pppUser->exists) {
-                        CustomersInfo::where('customer_unique_id', $customerId)->update([
-                            'status' => 'active',
-                            'ppp_user_id' => $pppUser->id,
-                        ]);
+                    // Preserve existing fixed cycle auto_disable_date; only initialize if blank
+                    $billing = BillingInfo::where('customer_bill_unique_id', $customerId)->first();
+                    if ($billing && empty($billing->auto_disable_date)) {
+                        $billing->auto_disable_date = $this->auto_disable_date
+                            ? Carbon::parse($this->auto_disable_date)->toDateString()
+                            : Carbon::now()->addDays(30)->toDateString();
+                        $billing->save();
                     }
 
-                    flash()->success('Customer PPP User created successfully!');
+                    CustomersInfo::where('customer_unique_id', $customerId)->update([
+                        'status' => 'pending',
+                        'disable_count' => 0,
+                        'ppp_user_id' => $pppUser->id,
+                    ]);
 
-                    // Reload customer data and reset form
-                    $this->loadCustomerData($this->customerId);
-                    $this->resetPPPUser();
+                    DB::commit();
+                } catch (\Throwable $dbEx) {
+                    DB::rollBack();
+                    \Log::error('EditCustomer savePPPUser (pppoe) DB error: '.$dbEx->getMessage());
+                    flash()->error('Failed to save PPP user: '.$dbEx->getMessage());
 
-                } catch (\Exception $e) {
-                    // Handle any connection or execution errors
-                    flash()->error('Router '.$e->getMessage().' is not connected!');
+                    return;
                 }
+
+                flash()->success('Customer PPP User created and moved to Pending. Enable from Customer List to activate.');
+
+                $this->resetPPPUser();
+                $this->loadCustomerData($this->customerId);
+                $this->loadInterfaceNames();
             } elseif ($this->service == 'static') {
+                $staticUsername = ! empty($this->username) ? $this->username : $this->queue_name;
+                $pppUserCheck = PPPSecrets::where('router_name', $this->router_name)
+                    ->where('username', $staticUsername)
+                    ->first();
+
+                if ($pppUserCheck) {
+                    $isUsed = CustomersInfo::where('ppp_user_id', $pppUserCheck->id)
+                        ->where('customer_unique_id', '!=', $customerId)
+                        ->first();
+
+                    if ($isUsed) {
+                        flash()->error('This Static Queue Name is already assigned to another customer. '.$isUsed->customer_name.' ('.$isUsed->customer_unique_id.') !');
+
+                        return;
+                    }
+                }
+
+                // Create simple queue disabled on router using valid RouterOS target= syntax
                 try {
-                    // Add simple queue via pooled/cached controller
-                    app(MikrotikController::class)->singleWrite(
+                    $mtCtrl->singleWrite(
                         $this->router_name,
-                        "/queue simple add name=\"{$this->queue_name}\" profile=\"{$this->profile}\" address=\"{$this->ip_address}\" max-limit=\"{$this->bandwidth}\" comment=\"{$this->comment}\" disabled=yes"
+                        '/queue simple add name='.$mtCtrl->mtQuote($this->queue_name)
+                        .' target='.$mtCtrl->mtQuote($this->ip_address)
+                        .' max-limit='.$mtCtrl->mtQuote($this->bandwidth ?: '10M/10M')
+                        .' comment='.$mtCtrl->mtQuote($this->comment)
+                        .' disabled=yes'
+                    );
+                } catch (\Exception $e) {
+                    flash()->error('Router '.$e->getMessage().' is not connected!');
+
+                    return;
+                }
+
+                DB::beginTransaction();
+                try {
+                    $pppUser = PPPSecrets::updateOrCreate(
+                        ['router_name' => $this->router_name, 'username' => $staticUsername],
+                        [
+                            'password' => ($this->password !== null && $this->password !== '') ? $this->password : '-',
+                            'service' => $this->service,
+                            'profile' => ! empty($this->profile) ? $this->profile : (! empty($this->interface) ? $this->interface : '-'),
+                            'bandwidth' => $this->bandwidth,
+                            'comment' => $this->comment,
+                            'caller_id' => $this->caller_id,
+                            'status' => 'pending',
+                            'ppp_remote_ip' => ! empty($this->ppp_remote_ip) ? $this->ppp_remote_ip : $this->ip_address,
+                        ]
                     );
 
-                    // Router write succeeded — persist to database
-                    $pppUser = new PPPSecrets;
-                    $pppUser->router_name = $this->router_name;
-                    $pppUser->username = ($this->username != '') ? $this->username : $this->queue_name;
-                    $pppUser->password = $this->password;
-                    $pppUser->service = $this->service;
-                    $pppUser->profile = ($this->profile != '') ? $this->profile : $this->interface;
-                    $pppUser->bandwidth = $this->bandwidth;
-                    $pppUser->comment = $this->comment;
-                    $pppUser->caller_id = $this->caller_id;
-                    $pppUser->ppp_remote_ip = ($this->ppp_remote_ip != '') ? $this->ppp_remote_ip : $this->ip_address;
-                    $pppUser->save();
-                    CustomersInfo::where('customer_unique_id', decrypt($this->customerId))->update([
-                        'status' => 'active',
+                    // Preserve existing fixed cycle auto_disable_date; only initialize if blank
+                    $billing = BillingInfo::where('customer_bill_unique_id', $customerId)->first();
+                    if ($billing && empty($billing->auto_disable_date)) {
+                        $billing->auto_disable_date = $this->auto_disable_date
+                            ? Carbon::parse($this->auto_disable_date)->toDateString()
+                            : Carbon::now()->addDays(30)->toDateString();
+                        $billing->save();
+                    }
+
+                    CustomersInfo::where('customer_unique_id', $customerId)->update([
+                        'status' => 'pending',
+                        'disable_count' => 0,
+                        'ppp_user_id' => $pppUser->id,
                     ]);
-                    flash()->success('Customer PPP User created successfully!');
-                    $this->loadCustomerData($this->customerId);
-                    $this->resetPPPUser();
-                } catch (\Exception $e) {
-                    // Handle any connection or execution errors
-                    flash()->error('Router '.$e->getMessage().' is not connected!');
+
+                    DB::commit();
+                } catch (\Throwable $dbEx) {
+                    DB::rollBack();
+                    \Log::error('EditCustomer savePPPUser (static) DB error: '.$dbEx->getMessage());
+                    flash()->error('Failed to save Static IP user: '.$dbEx->getMessage());
+
+                    return;
                 }
+
+                flash()->success('Customer Static IP user created and moved to Pending. Enable from Customer List to activate.');
+
+                $this->resetPPPUser();
+                $this->loadCustomerData($this->customerId);
+                $this->loadInterfaceNames();
             }
         } catch (ValidationException $e) {
             // Validation failed, extract error messages
@@ -658,6 +758,12 @@ class EditCustomer extends Component
 
     public function updateCustomer($field, $value)
     {
+        if (($field === 'status' || str_ends_with($field, '.status')) && $value === 'active') {
+            flash()->warning('Please use the Enable button on Customer List to activate a customer.');
+
+            return;
+        }
+
         if (auth()->user()->hasRole('Reseller') && ($field === 'status' || str_ends_with($field, '.status')) && $value === 'free') {
             flash()->error('Unauthorized to set status to free.');
 
@@ -675,7 +781,7 @@ class EditCustomer extends Component
             'service' => 'nullable|required_with:router_name',
             'interface' => 'nullable|required_if:service,static',
             'ip_address' => 'nullable|required_if:service,static|ip',
-            'bandwidth' => 'nullable|required_if:service,static|regex:/^\d+(M|K)\/\d+(M|K)$/',
+            'bandwidth' => ['nullable', 'required_if:service,static', 'regex:/^\d+[KMGkmg]\/\d+[KMGkmg]$/'],
             'caller_id' => 'nullable|mac_address',
             'queue_name' => 'nullable|required_if:service,static|string|max:25',
             'profile' => 'nullable|required_if:service,pppoe|string|max:25',
@@ -832,16 +938,23 @@ class EditCustomer extends Component
                         'ppp_remote_ip' => 'remote-address',
                     ];
 
+                    $staticQueueFieldMap = [
+                        'username' => 'name',
+                        'queue_name' => 'name',
+                        'bandwidth' => 'max-limit',
+                        'ppp_remote_ip' => 'target',
+                        'ip_address' => 'target',
+                        'comment' => 'comment',
+                    ];
+
                     try {
                         $mikrotikCtrl = app(MikrotikController::class);
-                        if (isset($pppFieldMap[$attribute]) && ($customer->pppUser->service ?? 'pppoe') !== 'static') {
+                        $isStatic = ($customer->pppUser->service ?? 'pppoe') === 'static';
+
+                        if (! $isStatic && isset($pppFieldMap[$attribute])) {
                             $mikrotikCtrl->updatePPPSecret($customer->pppUser->router_name, $customer->pppUser->username, $pppFieldMap[$attribute], $value);
-                        } elseif (($customer->pppUser->service ?? '') === 'static' && in_array($attribute, ['bandwidth', 'ip_address', 'comment'], true)) {
-                            $queueField = match ($attribute) {
-                                'bandwidth' => 'max-limit',
-                                'ip_address' => 'target',
-                                default => 'comment',
-                            };
+                        } elseif ($isStatic && isset($staticQueueFieldMap[$attribute])) {
+                            $queueField = $staticQueueFieldMap[$attribute];
                             $mikrotikCtrl->singleWrite(
                                 $customer->pppUser->router_name,
                                 "/queue simple set {$queueField}=".$mikrotikCtrl->mtQuote($value).' [find name='.$mikrotikCtrl->mtQuote($customer->pppUser->username).']'
@@ -858,52 +971,49 @@ class EditCustomer extends Component
                             flash()->error('Field not found or not fillable on the related model.');
                         }
                     } catch (\Exception $e) {
-                        \Log::error('Failed to update PPP Secret '.$attribute.' on router: '.$e->getMessage());
+                        \Log::error('Failed to update PPP/Static Secret '.$attribute.' on router: '.$e->getMessage());
                         flash()->error('Failed to update on Mikrotik: '.$e->getMessage());
                     }
                 } elseif ($relation == 'official' && $attribute == 'status') {
                     try {
-                        \DB::beginTransaction();
+                        DB::beginTransaction();
 
-                        if ($customer->ppp_user_id != null && $customer->pppUser) {
-                            if ($value == 'active') {
-                                // Generate bill if not already generated, and reset BillingInfo only when newly generated
-                                ScheduledTasksController::generateBillForActivation(decrypt($this->customerId));
-
-                                app(MikrotikController::class)->enablePPPSecret(decrypt($this->customerId), $customer->pppUser->router_name, $customer->pppUser->username);
-
-                                app(MikrotikController::class)->updatePPPSecret(
-                                    $customer->pppUser->router_name,
-                                    $customer->pppUser->username,
-                                    'profile',
-                                    $customer->pppUser->profile
+                        if ($value == 'disable') {
+                            if ($customer->ppp_user_id != null && $customer->pppUser) {
+                                app(MikrotikController::class)->disableCustomerConnection(
+                                    $customer->customer_unique_id,
+                                    $customer->pppUser
                                 );
-
-                                try {
-                                    $mtCtrl = app(MikrotikController::class);
-                                    $mtCtrl->singleWrite(
-                                        $customer->pppUser->router_name,
-                                        '/ppp active remove [find name='.$mtCtrl->mtQuote($customer->pppUser->username).']'
-                                    );
-                                } catch (\Exception $e) {
-                                    \Log::debug('EditCustomer enable active session removal skipped: '.$e->getMessage());
-                                }
-
-                                PPPSecrets::where('id', $customer->ppp_user_id)->update(['status' => 'active']);
-                            } elseif ($value == 'disable') {
-                                app(MikrotikController::class)->disablePPPSecret(decrypt($this->customerId), $customer->pppUser->router_name, $customer->pppUser->username);
                                 PPPSecrets::where('id', $customer->ppp_user_id)->update(['status' => 'disable']);
                             }
+                            $customer->status = 'disable';
+                            $customer->save();
+                            data_set($this->fields, $field, 'disable');
+
+                            DB::commit();
+                            flash()->success('Status updated to Disable successfully!');
+                        } elseif ($value == 'free') {
+                            ProRataBridgeService::markCustomerFree($customer);
+                            $customer->refresh();
+
+                            data_set($this->fields, $field, 'free');
+                            if ($customer->billing) {
+                                $this->fields['billing']['monthly_rent'] = $customer->billing->monthly_rent;
+                                $this->fields['billing']['total_amount'] = $customer->billing->total_amount;
+                            }
+
+                            DB::commit();
+                            flash()->success('Customer marked as Free and monthly bill set to 0.');
+                        } else {
+                            $customer->$attribute = $value;
+                            $customer->save();
+                            data_set($this->fields, $field, $value);
+
+                            DB::commit();
+                            flash()->success(ucwords(str_replace('_', ' ', $attribute)).' updated successfully!');
                         }
-
-                        $customer->$attribute = $value;
-                        $customer->save();
-                        data_set($this->fields, $field, $value); // Update the specific field in the 'customer'
-
-                        \DB::commit();
-                        flash()->success(ucwords(str_replace('_', ' ', $attribute)).' updated successfully!');
                     } catch (\Exception $e) {
-                        \DB::rollBack();
+                        DB::rollBack();
                         \Log::error('Failed to update status for customer '.$customer->customer_unique_id.': '.$e->getMessage());
                         flash()->error('Failed to update status on router: '.$e->getMessage());
                     }
@@ -917,13 +1027,32 @@ class EditCustomer extends Component
                         }
                         $relatedModel->$attribute = $value;
                         $relatedModel->save();
+
+                        $autoActivatedFree = false;
+                        if ($relation === 'billing' && in_array($attribute, ['monthly_rent', 'additional_charge', 'discount', 'advance', 'previous_due', 'vat'], true)) {
+                            ProRataBridgeService::recalculateBillingTotals($relatedModel);
+                            $this->fields['billing']['total_amount'] = $relatedModel->total_amount;
+
+                            if ($attribute === 'monthly_rent' && $customer->status === 'free' && (float) $value > 0) {
+                                $autoActivatedFree = ProRataBridgeService::activateFreeCustomerIfBilled($customer, $relatedModel);
+                                if ($autoActivatedFree) {
+                                    $this->fields['official']['status'] = 'active';
+                                }
+                            }
+                        }
+
                         if ($attribute === 'connected_by') {
                             $userName = $this->userLists->where('id', $value)->first()->name ?? '';
                             data_set($this->fields, $field, $userName);
                         } else {
                             data_set($this->fields, $field, $value);
                         }
-                        flash()->success(ucwords(str_replace('_', ' ', $attribute)).' updated successfully!');
+
+                        if ($autoActivatedFree) {
+                            flash()->success('Monthly Rent updated and Free customer automatically activated!');
+                        } else {
+                            flash()->success(ucwords(str_replace('_', ' ', $attribute)).' updated successfully!');
+                        }
                     } else {
                         flash()->error('Field not found or not fillable on the related model.');
                     }

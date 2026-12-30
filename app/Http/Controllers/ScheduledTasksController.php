@@ -78,6 +78,7 @@ class ScheduledTasksController extends Controller
         }
 
         $currentMonthStart = Carbon::now()->startOfMonth();
+        $currentMonthEnd = Carbon::now()->endOfMonth();
         $currentMonthStr = $currentMonthStart->format('Y-m-d');
 
         $carryOverDue = (float) $billing->previous_due;
@@ -94,10 +95,13 @@ class ScheduledTasksController extends Controller
                 $lastDate = Carbon::parse($lastSummary->summary_date)->startOfMonth();
 
                 if ($lastDate->lt($currentMonthStart)) {
-                    $lastMonthlyTotal = $lastSummary->monthly_rent + $lastSummary->additional_charge + $lastSummary->vat + $lastSummary->previous_due;
-                    $lastDiscounted = $lastMonthlyTotal - $lastSummary->discount - $lastSummary->advance;
+                    $lastMonthlyTotal = (float) $lastSummary->monthly_rent
+                        + (float) $lastSummary->additional_charge
+                        + (float) $lastSummary->vat
+                        + (float) $lastSummary->previous_due;
+                    $lastDiscounted = $lastMonthlyTotal - (float) $lastSummary->discount - (float) $lastSummary->advance;
 
-                    $lastMonthCollections = CollectionSummary::where('customer_collection_unique_id', $customerUniqueId)
+                    $lastMonthCollections = (float) CollectionSummary::where('customer_collection_unique_id', $customerUniqueId)
                         ->whereMonth('collection_date', $lastDate->month)
                         ->whereYear('collection_date', $lastDate->year)
                         ->sum('collection_amount');
@@ -114,11 +118,12 @@ class ScheduledTasksController extends Controller
                         $carryOverAdvance = 0.00;
                     }
 
-                    $monthCursor = $lastDate->copy()->addMonth();
+                    $monthCursor = $lastDate->copy()->addMonthNoOverflow();
                     while ($monthCursor->lt($currentMonthStart)) {
                         $mDateStr = $monthCursor->format('Y-m-d');
                         $exists = PaymentSummary::where('customer_payment_unique_id', $customerUniqueId)
-                            ->where('summary_date', $mDateStr)
+                            ->whereYear('summary_date', $monthCursor->year)
+                            ->whereMonth('summary_date', $monthCursor->month)
                             ->exists();
 
                         if (! $exists) {
@@ -135,8 +140,16 @@ class ScheduledTasksController extends Controller
 
                             $anyBillGenerated = true;
 
-                            $thisMonthTotal = $billing->monthly_rent + $billing->additional_charge + $billing->vat + $carryOverDue;
-                            $thisMonthNet = $thisMonthTotal - $carryOverAdvance;
+                            $monthCollections = (float) CollectionSummary::where('customer_collection_unique_id', $customerUniqueId)
+                                ->whereYear('collection_date', $monthCursor->year)
+                                ->whereMonth('collection_date', $monthCursor->month)
+                                ->sum('collection_amount');
+
+                            $thisMonthTotal = (float) $billing->monthly_rent
+                                + (float) $billing->additional_charge
+                                + (float) $billing->vat
+                                + $carryOverDue;
+                            $thisMonthNet = $thisMonthTotal - $carryOverAdvance - $monthCollections;
 
                             if ($thisMonthNet > 0) {
                                 $carryOverDue = $thisMonthNet;
@@ -150,7 +163,7 @@ class ScheduledTasksController extends Controller
                             }
                         }
 
-                        $monthCursor->addMonth();
+                        $monthCursor->addMonthNoOverflow();
                     }
                 }
             }
@@ -158,34 +171,40 @@ class ScheduledTasksController extends Controller
 
         // 2. Check if current month's bill already exists
         $currentSummaryExists = PaymentSummary::where('customer_payment_unique_id', $customerUniqueId)
-            ->where('summary_date', $currentMonthStr)
+            ->whereYear('summary_date', $currentMonthStart->year)
+            ->whereMonth('summary_date', $currentMonthStart->month)
             ->exists();
 
         // "eta sudo bill generate korlei reset hbe, jodi age bill create hoye thake tahole reset hbe nh"
         if (! $currentSummaryExists) {
+            $discount = (float) $billing->discount;
+            $currentMonthPaid = (float) CollectionSummary::where('customer_collection_unique_id', $customerUniqueId)
+                ->whereBetween('collection_date', [$currentMonthStart, $currentMonthEnd])
+                ->sum('collection_amount');
+
             PaymentSummary::create([
                 'customer_payment_unique_id' => $customerUniqueId,
                 'summary_date' => $currentMonthStr,
                 'monthly_rent' => $billing->monthly_rent,
                 'additional_charge' => $billing->additional_charge,
                 'vat' => $billing->vat,
-                'discount' => 0.00,
+                'discount' => $discount,
                 'previous_due' => $carryOverDue,
                 'advance' => $carryOverAdvance,
             ]);
 
-            $monthlyBill = $billing->monthly_rent + $billing->additional_charge + $billing->vat;
-            $totalAmount = ($monthlyBill + $carryOverDue) - $carryOverAdvance;
-            $dueAmount = $totalAmount > 0 ? $totalAmount : 0.00;
-            $finalAdvance = $totalAmount < 0 ? abs($totalAmount) : 0.00;
+            $monthlyBill = (float) $billing->monthly_rent + (float) $billing->additional_charge + (float) $billing->vat;
+            $netTotal = max(0.00, ($monthlyBill + $carryOverDue) - $discount - $carryOverAdvance);
+            $dueAmount = max(0.00, $netTotal - $currentMonthPaid);
 
-            // Reset BillingInfo ONLY when a new bill is generated for current month
+            // Keep opening carryOverAdvance in BillingInfo.advance (matching PaymentSummary.advance
+            // and createMonthlyBill()) so month-end reconciliation credits the advance exactly once.
             $billing->update([
-                'paid_amount' => 0.00,
-                'advance' => $finalAdvance,
-                'discount' => 0.00,
+                'paid_amount' => $currentMonthPaid,
+                'advance' => $carryOverAdvance,
+                'discount' => $discount,
                 'previous_due' => $carryOverDue,
-                'total_amount' => $totalAmount > 0 ? $totalAmount : 0.00,
+                'total_amount' => $netTotal,
                 'due_amount' => $dueAmount,
             ]);
 
@@ -205,8 +224,23 @@ class ScheduledTasksController extends Controller
 
     public function createMonthlyBill()
     {
-        BillingInfo::query()->cursor()->each(function ($billing) {
-            $customer = CustomersInfo::where('customer_unique_id', $billing->customer_bill_unique_id)->first();
+        $currentMonthStart = Carbon::now()->startOfMonth();
+        $currentMonthEnd = Carbon::now()->endOfMonth();
+        $currentMonthDate = $currentMonthStart->toDateString();
+        $nextMonthStart = Carbon::now()->addMonthNoOverflow()->startOfMonth();
+        $nextMonthDate = $nextMonthStart->toDateString();
+
+        BillingInfo::query()->cursor()->each(function ($billing) use (
+            $currentMonthStart,
+            $currentMonthEnd,
+            $currentMonthDate,
+            $nextMonthStart,
+            $nextMonthDate
+        ) {
+            $customer = CustomersInfo::withTrashed()
+                ->with('official')
+                ->where('customer_unique_id', $billing->customer_bill_unique_id)
+                ->first();
 
             if (! $customer) {
                 NotificationLogs::create([
@@ -219,6 +253,11 @@ class ScheduledTasksController extends Controller
                 return;
             }
 
+            // Never generate bills or modify balances for soft-deleted customers
+            if ($customer->trashed()) {
+                return;
+            }
+
             // Active customers always get a bill.
             // Non-active customers only get a bill if continue_bill is enabled in official info.
             $shouldGenerateBill = true;
@@ -228,41 +267,29 @@ class ScheduledTasksController extends Controller
                 }
             }
 
-            $nextMonthStart = Carbon::now()->addMonthNoOverflow()->startOfMonth();
-            // dd($nextMonthStart);
-
             // Check if PaymentSummary already exists for the next month
             $existingPayment = PaymentSummary::where('customer_payment_unique_id', $billing->customer_bill_unique_id)
-                ->where('summary_date', $nextMonthStart)
+                ->whereDate('summary_date', $nextMonthDate)
                 ->exists();
 
-            $totalCollectionAmount = CollectionSummary::where('customer_collection_unique_id', $billing->customer_bill_unique_id)
-                ->whereBetween('collection_date', [Carbon::now()->startOfMonth(), Carbon::now()->endOfMonth()])
-                ->sum('collection_amount');
-            // dd($billing->customer_bill_unique_id,$totalCollectionAmount, $billing->paid_amount);
-            // if ($totalCollectionAmount == $billing->paid_amount) {
-            $subtotal = $billing->monthly_rent + $billing->additional_charge + $billing->vat + $billing->previous_due;
-            $discountTotal = $subtotal - $billing->discount;
-            $grandTotal = $discountTotal - $billing->advance;
-            $calculateAmount = $grandTotal - $totalCollectionAmount;
-            $nextMonthBill = $calculateAmount + ($billing->monthly_rent + $billing->additional_charge + $billing->vat);
+            // Check if a bill was actually generated for the current month
+            $currentMonthSummary = PaymentSummary::where('customer_payment_unique_id', $billing->customer_bill_unique_id)
+                ->whereDate('summary_date', $currentMonthDate)
+                ->first();
 
-            if ($calculateAmount > 0) {
-                $due_amount = $calculateAmount;
-                $advance = 0.00;
-            } elseif ($calculateAmount < 0) {
-                $due_amount = 0.00;
-                $advance = abs($calculateAmount);
-            } else {
-                $due_amount = 0.00;
-                $advance = 0.00;
-            }
+            $totalCollectionAmount = (float) CollectionSummary::where('customer_collection_unique_id', $billing->customer_bill_unique_id)
+                ->whereBetween('collection_date', [$currentMonthStart, $currentMonthEnd])
+                ->sum('collection_amount');
+
+            $monthlyRecurring = (float) $billing->monthly_rent + (float) $billing->additional_charge + (float) $billing->vat;
+
             $customer->update([
                 'disable_count' => 0,
             ]);
+
             if ($shouldGenerateBill) {
                 if (! $existingPayment) {
-                    if ($customer->status == 'free') {
+                    if ($customer->status === 'free') {
                         PaymentSummary::create([
                             'customer_payment_unique_id' => $billing->customer_bill_unique_id,
                             'summary_date' => $nextMonthStart,
@@ -273,12 +300,38 @@ class ScheduledTasksController extends Controller
                             'previous_due' => 0.00,
                             'advance' => 0.00,
                         ]);
-                        // Update BillingInfo with new values
                         BillingInfo::where('customer_bill_unique_id', $billing->customer_bill_unique_id)
                             ->update([
                                 'paid_amount' => 0.00,
+                                'discount' => 0.00,
+                                'previous_due' => 0.00,
+                                'total_amount' => 0.00,
+                                'due_amount' => 0.00,
                             ]);
                     } else {
+                        // Use current month's PaymentSummary charge when present (handles 1-time pro-rata bridge bills cleanly)
+                        $currentMonthCharge = $currentMonthSummary !== null
+                            ? ((float) $currentMonthSummary->monthly_rent
+                                + (float) $currentMonthSummary->additional_charge
+                                + (float) $currentMonthSummary->vat)
+                            : ($customer->status === 'active' ? $monthlyRecurring : 0.00);
+                        $subtotal = $currentMonthCharge + (float) $billing->previous_due;
+                        $grandTotal = $subtotal - (float) $billing->discount - (float) $billing->advance;
+                        $calculateAmount = $grandTotal - $totalCollectionAmount;
+
+                        if ($calculateAmount > 0) {
+                            $due_amount = $calculateAmount;
+                            $advance = 0.00;
+                        } elseif ($calculateAmount < 0) {
+                            $due_amount = 0.00;
+                            $advance = abs($calculateAmount);
+                        } else {
+                            $due_amount = 0.00;
+                            $advance = 0.00;
+                        }
+
+                        $nextMonthBill = max(0.00, $calculateAmount + $monthlyRecurring);
+
                         // Create new PaymentSummary for the next month
                         PaymentSummary::create([
                             'customer_payment_unique_id' => $billing->customer_bill_unique_id,
@@ -286,7 +339,7 @@ class ScheduledTasksController extends Controller
                             'monthly_rent' => $billing->monthly_rent,
                             'additional_charge' => $billing->additional_charge,
                             'vat' => $billing->vat,
-                            'discount' => $billing->discount,
+                            'discount' => 0.00,
                             'previous_due' => $due_amount,
                             'advance' => $advance,
                         ]);
@@ -303,7 +356,43 @@ class ScheduledTasksController extends Controller
                     }
                 }
             } else {
-                // Inactive without continue_bill: Do NOT generate PaymentSummary, but reset BillingInfo based on remaining due/advance
+                // Non-active without continue_bill (inactive, disable, pending, free):
+                // Do NOT generate a new PaymentSummary and do NOT charge recurring rent for unbilled months.
+                if ($customer->status === 'free') {
+                    $calculateAmount = (float) $billing->previous_due
+                        - (float) $billing->discount
+                        - (float) $billing->advance
+                        - (float) $billing->paid_amount;
+                } elseif ($currentMonthSummary !== null) {
+                    // Customer had a bill for the current month (e.g. became inactive mid-month):
+                    // settle from the immutable current month PaymentSummary so duplicate runs remain idempotent.
+                    $summaryTotal = (float) $currentMonthSummary->monthly_rent
+                        + (float) $currentMonthSummary->additional_charge
+                        + (float) $currentMonthSummary->vat
+                        + (float) $currentMonthSummary->previous_due
+                        - (float) $currentMonthSummary->discount
+                        - (float) $currentMonthSummary->advance;
+                    $calculateAmount = $summaryTotal - $totalCollectionAmount;
+                } else {
+                    // Already inactive/disabled/pending all month (no current month bill):
+                    // carry forward only existing previous_due/advance minus any payment recorded in paid_amount.
+                    $calculateAmount = (float) $billing->previous_due
+                        - (float) $billing->discount
+                        - (float) $billing->advance
+                        - (float) $billing->paid_amount;
+                }
+
+                if ($calculateAmount > 0) {
+                    $due_amount = $calculateAmount;
+                    $advance = 0.00;
+                } elseif ($calculateAmount < 0) {
+                    $due_amount = 0.00;
+                    $advance = abs($calculateAmount);
+                } else {
+                    $due_amount = 0.00;
+                    $advance = 0.00;
+                }
+
                 BillingInfo::where('customer_bill_unique_id', $billing->customer_bill_unique_id)
                     ->update([
                         'paid_amount' => 0.00,
@@ -314,7 +403,6 @@ class ScheduledTasksController extends Controller
                         'due_amount' => $due_amount,
                     ]);
             }
-            // }
         });
     }
 
@@ -540,11 +628,10 @@ class ScheduledTasksController extends Controller
                     $router = RouterList::where('router_name', $pppUser->router_name)->first();
                     if ($router) {
                         try {
-                            // Use centralized redirection logic (Profile=Expired + Kick Session)
-                            $disableStatus = app(MikrotikController::class)->disablePPPSecret(
+                            // Use centralized service-aware disable logic (PPPoE Expired/Kick or Static Queue disable)
+                            $disableStatus = app(MikrotikController::class)->disableCustomerConnection(
                                 $customer->customer_unique_id,
-                                $router->router_name,
-                                $pppUser->username,
+                                $pppUser,
                                 false
                             );
 

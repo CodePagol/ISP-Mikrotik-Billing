@@ -234,6 +234,8 @@
             </div>
         </div>
     @endif
+
+    @include('livewire.partials.enable-customer-modal')
 </div>
 
 @push('styles')
@@ -711,17 +713,7 @@
                 };
 
                 window.confirmEnableCustomer = function(encryptedId) {
-                    Swal.fire({
-                        title: "{{ __('Are you sure?') }}",
-                        text: "{{ __('Enable this customer?') }}",
-                        icon: "warning",
-                        showCancelButton: true,
-                        confirmButtonColor: "#3085d6",
-                        cancelButtonColor: "#d33",
-                        confirmButtonText: "{{ __('Yes, Enable it!') }}"
-                    }).then((result) => {
-                        if (result.isConfirmed) { Livewire.dispatch('enable-customer', { id: encryptedId }); }
-                    });
+                    Livewire.dispatch('open-enable-modal', { id: encryptedId });
                 };
 
                 window.confirmPushCustomer = function(encryptedId) {

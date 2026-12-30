@@ -197,36 +197,12 @@ class PaymentService
             try {
                 $mtCtrl = app(MikrotikController::class);
                 if ($customer->status === 'active') {
-                    $mtCtrl->enablePPPSecret(
-                        $customer->customer_unique_id,
-                        $customer->pppUser->router_name,
-                        $customer->pppUser->username
-                    );
-
-                    $mtCtrl->updatePPPSecret(
-                        $customer->pppUser->router_name,
-                        $customer->pppUser->username,
-                        'profile',
-                        $customer->pppUser->profile
-                    );
-
-                    try {
-                        $mtCtrl->singleWrite(
-                            $customer->pppUser->router_name,
-                            '/ppp active remove [find name='.$mtCtrl->mtQuote($customer->pppUser->username).']'
-                        );
-                    } catch (\Exception $e) {
-                        Log::debug('PaymentService session kick skipped: '.$e->getMessage());
-                    }
+                    $mtCtrl->enableCustomerConnection($customer->customer_unique_id, $customer->pppUser);
 
                     PPPSecrets::where('id', $customer->ppp_user_id)->update(['status' => 'active']);
                 } else {
-                    $mtCtrl->disablePPPSecret(
-                        $customer->customer_unique_id,
-                        $customer->pppUser->router_name,
-                        $customer->pppUser->username
-                    );
-                    PPPSecrets::where('id', $customer->ppp_user_id)->update(['status' => 'disabled']);
+                    $mtCtrl->disableCustomerConnection($customer->customer_unique_id, $customer->pppUser);
+                    PPPSecrets::where('id', $customer->ppp_user_id)->update(['status' => 'disable']);
                 }
             } catch (\Throwable $routerEx) {
                 Log::error("PaymentService committed payment [{$trxId}] for {$customer->customer_unique_id} but router sync failed: ".$routerEx->getMessage());

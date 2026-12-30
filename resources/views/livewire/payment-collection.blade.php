@@ -51,9 +51,8 @@
                                             <td class="text-muted py-2">{{ __('Address') }}</td>
                                             <td class="text-muted py-2" style="font-size: 0.85rem;">
                                                 @foreach ($info_data->customerAddress as $address)
-                                                    {{ $address->input_type_dropdown }},
-                                                    {{ $address->input_type_test }}
-                                                    @if($address->input_type_textarea)
+                                                    {{ implode(', ', array_filter([$address->input_type_dropdown ?? null, $address->input_type_text ?? null])) }}
+                                                    @if(!empty($address->input_type_textarea))
                                                         | {{ $address->input_type_textarea }}
                                                     @endif
                                                 @endforeach

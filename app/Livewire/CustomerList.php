@@ -4,12 +4,14 @@ namespace App\Livewire;
 
 use App\Http\Controllers\MikrotikController;
 use App\Http\Controllers\ScheduledTasksController;
+use App\Livewire\Concerns\HandlesEnableCustomerModal;
 use App\Models\BillingInfo;
 use App\Models\CustomersInfo;
 use App\Models\PaymentSummary;
 use App\Models\PPPSecrets;
 use App\Models\Reseller;
 use App\Models\RouterList;
+use App\Services\ProRataBridgeService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Livewire\Attributes\On;
@@ -18,6 +20,8 @@ use Yajra\DataTables\Facades\DataTables;
 
 class CustomerList extends Component
 {
+    use HandlesEnableCustomerModal;
+
     public $editingCustomerId = null;
 
     public $editingBillId = null;
@@ -226,7 +230,7 @@ class CustomerList extends Component
 
         // Precompute permissions once instead of checking roles/permissions on every single row
         $canEdit = hasAccess(['Super Admin'], ['edit-customer']);
-        $canEnable = hasAccess(['Super Admin'], ['enable-pending-customer']);
+        $canEnable = hasAccess(['Super Admin'], ['enable-pending-customer', 'enable-customer']);
         $canDelete = hasAccess(['Super Admin'], ['delete-customer']);
         $canUpdateBill = hasAccess(['Super Admin'], ['update-bill']);
         $canPush = hasAccess(['Super Admin'], ['push-customers']);
@@ -441,105 +445,16 @@ class CustomerList extends Component
         ]);
     }
 
-    #[On('enable-customer')]
-    public function enableCustomer($id): void
+    protected function canEnableCustomers(): bool
     {
-        // For array wrappers
-        $id = is_array($id) ? $id['id'] ?? $id : $id;
+        return hasAccess(['Super Admin'], ['enable-pending-customer', 'enable-customer']);
+    }
 
-        if (! hasAccess(['Super Admin'], ['enable-pending-customer'])) {
-            flash()->addError('Unauthorized action.');
-            $this->dispatch('customer-action-done');
-
-            return;
-        }
-
-        $unique_id = decrypt($id);
-        $bill = BillingInfo::where('customer_bill_unique_id', $unique_id)->first();
-
-        if (! $bill) {
-            flash()->addError('Billing Information not found.');
-            $this->dispatch('customer-action-done');
-
-            return;
-        }
-
-        try {
-            \DB::beginTransaction();
-
-            // Generate bill if not already generated, and reset BillingInfo only when newly generated
-            $billGenerated = ScheduledTasksController::generateBillForActivation($unique_id);
-            if ($billGenerated) {
-                $bill->refresh();
-                flash()->addInfo('Customer bill generated successfully.');
-            }
-
-            $customer = CustomersInfo::where('customer_unique_id', $unique_id)->with('pppUser')->first();
-
-            if (! $customer) {
-                \DB::rollBack();
-                flash()->addError('Customer not found.');
-                $this->dispatch('customer-action-done');
-
-                return;
-            }
-
-            $customer->status = 'active';
-            $customer->save();
-
-            if ($bill->auto_disable_date) {
-                $autoDisableDate = Carbon::parse($bill->auto_disable_date)->startOfDay();
-                $autoDisableMonth = $bill->auto_disable_month;
-                $disableDate = $autoDisableDate->copy()->addMonths($autoDisableMonth);
-
-                if ($disableDate->lte(today())) {
-                    while ($disableDate->lte(today())) {
-                        $disableDate->addMonth();
-                    }
-                    $bill->auto_disable_date = $disableDate->copy()->subMonths($autoDisableMonth)->toDateString();
-                    $bill->save();
-                }
-            }
-
-            if ($customer->pppUser) {
-                PPPSecrets::where('id', $customer->ppp_user_id)->update(['status' => 'active']);
-
-                if (! empty($customer->pppUser->router_name)) {
-                    app(MikrotikController::class)->enablePPPSecret(
-                        $unique_id,
-                        $customer->pppUser->router_name,
-                        $customer->pppUser->username
-                    );
-
-                    app(MikrotikController::class)->updatePPPSecret(
-                        $customer->pppUser->router_name,
-                        $customer->pppUser->username,
-                        'profile',
-                        $customer->pppUser->profile
-                    );
-
-                    // Remove active PPP session via pooled/cached controller (auto-invalidates cache)
-                    try {
-                        app(MikrotikController::class)->singleWrite(
-                            $customer->pppUser->router_name,
-                            '/ppp active remove [find name="'.$customer->pppUser->username.'"]'
-                        );
-                    } catch (\Exception $e) {
-                        // Active session may not exist — not a critical error
-                        \Log::debug('enableCustomer: active session removal skipped: '.$e->getMessage());
-                    }
-                }
-            }
-
-            \DB::commit();
-            flash()->addSuccess($customer->pppUser ? 'Customer enabled successfully and PPP secret activated.' : 'Customer enabled successfully.');
-        } catch (\Exception $e) {
-            \DB::rollBack();
-            \Log::error('Failed to enable customer '.$unique_id.': '.$e->getMessage());
-            flash()->addError('Failed to enable customer on router: '.$e->getMessage());
-        }
-
-        $this->dispatch('customer-action-done');
+    protected function findCustomerForEnable(string $uniqueId): ?CustomersInfo
+    {
+        return CustomersInfo::where('customer_unique_id', $uniqueId)
+            ->with(['billing', 'pppUser'])
+            ->first();
     }
 
     public function updated($propertyName)
@@ -562,8 +477,8 @@ class CustomerList extends Component
         $subtotal = $monthlyRent + $previousDue + $additionalCharge;
         $vatAmount = ($vat / 100) * $subtotal;
         $this->sub_total_amount = round($subtotal + $vatAmount, 2);
-        $this->total_amount = round($this->sub_total_amount - ($discount + $advance), 2);
-        $this->bill_due_amount = round($this->total_amount - $paid, 2);
+        $this->total_amount = max(0.0, round($this->sub_total_amount - ($discount + $advance), 2));
+        $this->bill_due_amount = max(0.0, round($this->total_amount - $paid, 2));
     }
 
     #[On('open-bill-modal')]
@@ -605,7 +520,13 @@ class CustomerList extends Component
         }
 
         try {
-            BillingInfo::where('customer_bill_unique_id', decrypt($this->editingBillId))->update([
+            $this->calculateBill();
+            $uniqueId = decrypt($this->editingBillId);
+
+            \DB::beginTransaction();
+
+            $billing = BillingInfo::where('customer_bill_unique_id', $uniqueId)->firstOrFail();
+            $billing->update([
                 'monthly_rent' => $this->monthly_rent ?: 0,
                 'additional_charge' => $this->additional_charge ?: 0,
                 'discount' => $this->discount ?: 0,
@@ -616,9 +537,20 @@ class CustomerList extends Component
                 'auto_disable' => $this->auto_disable ? 1 : 0,
             ]);
 
-            flash()->success('Billing information updated successfully.');
+            $autoActivatedFree = false;
+            $customer = CustomersInfo::where('customer_unique_id', $uniqueId)->with('pppUser')->first();
+            if ($customer && $customer->status === 'free' && (float) ($this->monthly_rent ?: 0) > 0) {
+                $autoActivatedFree = ProRataBridgeService::activateFreeCustomerIfBilled($customer, $billing->fresh());
+            }
+
+            \DB::commit();
+
+            flash()->success($autoActivatedFree
+                ? 'Billing information updated and Free customer automatically activated.'
+                : 'Billing information updated successfully.');
             $this->closeBillModal();
         } catch (\Exception $e) {
+            \DB::rollBack();
             flash()->addError($e->getMessage());
         }
     }
@@ -657,10 +589,9 @@ class CustomerList extends Component
                 $pppUser = $customerDelete->pppUser;
                 if ($pppUser) {
                     if (! empty($pppUser->router_name)) {
-                        app(MikrotikController::class)->removePPPSecret(
+                        app(MikrotikController::class)->removeCustomerConnection(
                             $decryptedId,
-                            $pppUser->router_name,
-                            $pppUser->username
+                            $pppUser
                         );
                     }
                     $pppUser->delete();
@@ -811,7 +742,7 @@ class CustomerList extends Component
             $mtCtrl->singleWrite($router, $cmd);
 
             // Restore status
-            if ($customer->status === 'active') {
+            if (in_array($customer->status, ['active', 'free'], true)) {
                 $mtCtrl->enablePPPSecret($customer->customer_unique_id, $router, $name);
             } elseif ($customer->status === 'disable') {
                 $mtCtrl->disablePPPSecret($customer->customer_unique_id, $router, $name);
@@ -835,7 +766,7 @@ class CustomerList extends Component
             $mtCtrl->singleWrite($router, $cmd);
 
             // Restore status
-            $mtCtrl->toggleSimpleQueue($router, $name, $customer->status === 'active');
+            $mtCtrl->toggleSimpleQueue($router, $name, in_array($customer->status, ['active', 'free'], true));
         }
     }
 }

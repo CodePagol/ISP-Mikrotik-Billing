@@ -8,7 +8,10 @@ use App\Livewire\MainSiteSetup;
 use App\Livewire\Payment\Invoice;
 use App\Livewire\PaymentCollection;
 use App\Livewire\SMSSetup;
+use App\Models\AddressField;
+use App\Models\BillingInfo;
 use App\Models\CollectionSummary;
+use App\Models\CustomersAddress;
 use App\Models\CustomersInfo;
 use App\Models\MainSiteData;
 use App\Models\Reseller;
@@ -254,5 +257,45 @@ class CustomerSearchStatusSettingTest extends TestCase
 
         $ids = collect($comp->get('customers'))->pluck('customer_unique_id')->all();
         $this->assertSame(['RA-001'], $ids);
+    }
+
+    #[Test]
+    public function customer_summary_renders_selected_customer_address_without_undefined_property_error(): void
+    {
+        $admin = $this->createSuperAdmin();
+        $this->actingAs($admin);
+
+        CustomersInfo::create([
+            'customer_unique_id' => 'ADDR-001',
+            'customer_name' => 'Address Test Customer',
+            'mobile' => '01788889999',
+            'status' => 'active',
+        ]);
+        BillingInfo::create([
+            'customer_bill_unique_id' => 'ADDR-001',
+            'monthly_rent' => 1000,
+            'total_amount' => 1000,
+            'paid_amount' => 0,
+            'due_amount' => 1000,
+            'billing_type' => 'prepaid',
+            'auto_disable' => 1,
+            'auto_disable_date' => now()->addMonth(),
+        ]);
+        AddressField::create([
+            'label' => 'Area',
+            'input_type' => 'text',
+        ]);
+        CustomersAddress::create([
+            'customer_address_unique_id' => 'ADDR-001',
+            'label_name' => 'Area',
+            'input_type_dropdown' => 'Mirpur',
+            'input_type_text' => 'House 12',
+            'input_type_textarea' => 'Road 4',
+        ]);
+
+        Livewire::test(CustomerSummary::class)
+            ->call('selectCustomer', encrypt('ADDR-001'))
+            ->assertSee('Mirpur, House 12')
+            ->assertSee('Road 4');
     }
 }

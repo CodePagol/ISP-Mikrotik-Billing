@@ -7,6 +7,7 @@ use App\Http\Controllers\ScheduledTasksController;
 use App\Models\CustomersInfo;
 use App\Models\PaymentSummary;
 use App\Models\PPPSecrets;
+use App\Services\ProRataBridgeService;
 use Carbon\Carbon;
 use DataTables;
 use Illuminate\Http\Request;
@@ -219,34 +220,14 @@ class CustomersController extends Controller
 
             if ($customer->pppUser) {
                 if (! empty($customer->pppUser->router_name)) {
-                    // 4. Call enablePPPSecret in Mikrotik (throws on failure)
-                    app(MikrotikController::class)->enablePPPSecret(
+                    // 4. Enable PPPoE secret or Static IP simple queue in Mikrotik (throws on failure)
+                    app(MikrotikController::class)->enableCustomerConnection(
                         $unique_id,
-                        $customer->pppUser->router_name,
-                        $customer->pppUser->username
+                        $customer->pppUser
                     );
-
-                    // 5. Restore the profile on the router
-                    app(MikrotikController::class)->updatePPPSecret(
-                        $customer->pppUser->router_name,
-                        $customer->pppUser->username,
-                        'profile',
-                        $customer->pppUser->profile
-                    );
-
-                    // 6. Kick any active session (non-critical)
-                    try {
-                        $mtCtrl = app(MikrotikController::class);
-                        $mtCtrl->singleWrite(
-                            $customer->pppUser->router_name,
-                            '/ppp active remove [find name='.$mtCtrl->mtQuote($customer->pppUser->username).']'
-                        );
-                    } catch (\Exception $e) {
-                        \Log::debug('customerEnable: active session removal skipped: '.$e->getMessage());
-                    }
                 }
 
-                // 7. Sync ppp_secrets.status
+                // 5. Sync ppp_secrets.status
                 PPPSecrets::where('id', $customer->ppp_user_id)->update(['status' => 'active']);
             }
 
@@ -274,7 +255,11 @@ class CustomersController extends Controller
     {
         // return response()->json(\decrypt($id));
         try {
-            BillingInfo::where('customer_bill_unique_id', decrypt($id))->update([
+            $uniqueId = decrypt($id);
+            \DB::beginTransaction();
+
+            $billing = BillingInfo::where('customer_bill_unique_id', $uniqueId)->firstOrFail();
+            $billing->update([
                 'monthly_rent' => $request->monthly_rent,
                 'additional_charge' => $request->additional_charge,
                 'discount' => $request->discount,
@@ -285,8 +270,22 @@ class CustomersController extends Controller
                 'auto_disable' => $request->auto_disable === 'on' ? 1 : 0,
             ]);
 
-            return response()->json(['success' => true, 'message' => 'Billing Information updated successfully']);
+            $customer = CustomersInfo::where('customer_unique_id', $uniqueId)->with('pppUser')->first();
+            $autoActivatedFree = ($customer && $customer->status === 'free' && (float) $request->monthly_rent > 0)
+                ? ProRataBridgeService::activateFreeCustomerIfBilled($customer, $billing->fresh())
+                : false;
+
+            \DB::commit();
+
+            return response()->json([
+                'success' => true,
+                'message' => $autoActivatedFree
+                    ? 'Billing Information updated and Free customer automatically activated'
+                    : 'Billing Information updated successfully',
+            ]);
         } catch (\Exception $e) {
+            \DB::rollBack();
+
             return response()->json(['success' => false, 'message' => $e->getMessage()]);
         }
     }
@@ -310,14 +309,13 @@ class CustomersController extends Controller
 
             \DB::beginTransaction();
 
-            // Check if PPP User exists and delete it from Mikrotik and database (throws on failure)
+            // Check if PPP/Static User exists and delete it from Mikrotik and database (throws on failure)
             $pppUser = $customerDelete->pppUser;
             if ($pppUser) {
                 if (! empty($pppUser->router_name)) {
-                    app(MikrotikController::class)->removePPPSecret(
+                    app(MikrotikController::class)->removeCustomerConnection(
                         $decryptedId,
-                        $pppUser->router_name,
-                        $pppUser->username
+                        $pppUser
                     );
                 }
                 $pppUser->delete();
