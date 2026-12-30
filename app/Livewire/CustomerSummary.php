@@ -44,41 +44,53 @@ class CustomerSummary extends Component
     public function updatedCustomerList()
     {
         if ($this->customer_list) {
-            // 1. Fetch active/soft-deleted customers matching the search term
-            $activeCustomers = CustomersInfo::withTrashed()
+            $allowedStatuses = CustomersInfo::getSearchAllowedStatuses('customer_summary');
+            $includeDeleted = in_array('deleted', $allowedStatuses, true);
+
+            // 1. Fetch customers matching the search term and configured statuses
+            $customerQuery = $includeDeleted
+                ? CustomersInfo::withTrashed()->where(function ($q) use ($allowedStatuses) {
+                    $q->whereIn('customers_infos.status', $allowedStatuses)
+                        ->orWhereNotNull('customers_infos.deleted_at');
+                })
+                : CustomersInfo::query()->whereIn('customers_infos.status', $allowedStatuses);
+
+            $activeCustomers = $customerQuery
                 ->search($this->customer_list)
                 ->leftJoin('p_p_p_secrets', 'p_p_p_secrets.id', '=', 'customers_infos.ppp_user_id')
                 ->with('customerAddress')
-                ->select('customers_infos.id', 'customers_infos.customer_unique_id', 'customers_infos.customer_name', 'customers_infos.email', 'customers_infos.mobile', 'customers_infos.status', 'p_p_p_secrets.username as username')
+                ->select('customers_infos.id', 'customers_infos.customer_unique_id', 'customers_infos.customer_name', 'customers_infos.email', 'customers_infos.mobile', 'customers_infos.status', 'customers_infos.deleted_at', 'p_p_p_secrets.username as username')
                 ->get();
 
-            // 2. Fetch deleted customer unique IDs (from collections or payments) matching the search term
-            $activeUniqueIds = $activeCustomers->pluck('customer_unique_id')->toArray();
-            
-            $deletedUniqueIds = CollectionSummary::where('customer_collection_unique_id', 'like', '%'.$this->customer_list.'%')
-                ->orWhere('transaction_id', 'like', '%'.$this->customer_list.'%')
-                ->orWhere('invoice_no', 'like', '%'.$this->customer_list.'%')
-                ->pluck('customer_collection_unique_id')
-                ->merge(
-                    \App\Models\PaymentSummary::where('customer_payment_unique_id', 'like', '%'.$this->customer_list.'%')
-                        ->pluck('customer_payment_unique_id')
-                )
-                ->unique()
-                ->diff($activeUniqueIds); // Exclude IDs that are already in active results
-
-            // 3. Create mock customer models for deleted customer IDs
+            // 2. Fetch historical/deleted customer unique IDs only if 'deleted' status is enabled in settings
             $mockedCustomers = [];
-            foreach ($deletedUniqueIds as $uniqueId) {
-                $mock = new CustomersInfo();
-                $mock->id = 'temp_' . $uniqueId;
-                $mock->customer_unique_id = $uniqueId;
-                $mock->customer_name = 'Deleted Customer (' . $uniqueId . ')';
-                $mock->status = 'deleted';
-                $mock->email = 'N/A';
-                $mock->mobile = 'N/A';
-                $mock->setRelation('customerAddress', collect());
-                $mock->setRelation('pppUser', null);
-                $mockedCustomers[] = $mock;
+            if ($includeDeleted) {
+                $activeUniqueIds = $activeCustomers->pluck('customer_unique_id')->toArray();
+
+                $deletedUniqueIds = CollectionSummary::where('customer_collection_unique_id', 'like', '%'.$this->customer_list.'%')
+                    ->orWhere('transaction_id', 'like', '%'.$this->customer_list.'%')
+                    ->orWhere('invoice_no', 'like', '%'.$this->customer_list.'%')
+                    ->pluck('customer_collection_unique_id')
+                    ->merge(
+                        \App\Models\PaymentSummary::where('customer_payment_unique_id', 'like', '%'.$this->customer_list.'%')
+                            ->pluck('customer_payment_unique_id')
+                    )
+                    ->unique()
+                    ->diff($activeUniqueIds); // Exclude IDs that are already in active results
+
+                // 3. Create mock customer models for deleted customer IDs
+                foreach ($deletedUniqueIds as $uniqueId) {
+                    $mock = new CustomersInfo();
+                    $mock->id = 'temp_' . $uniqueId;
+                    $mock->customer_unique_id = $uniqueId;
+                    $mock->customer_name = 'Deleted Customer (' . $uniqueId . ')';
+                    $mock->status = 'deleted';
+                    $mock->email = 'N/A';
+                    $mock->mobile = 'N/A';
+                    $mock->setRelation('customerAddress', collect());
+                    $mock->setRelation('pppUser', null);
+                    $mockedCustomers[] = $mock;
+                }
             }
 
             // 4. Merge active and mocked deleted customers

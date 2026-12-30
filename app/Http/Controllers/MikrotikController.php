@@ -603,9 +603,13 @@ class MikrotikController extends Controller
 
     public function getItems(string $routerName, string $path, bool $bypassCache = false): array
     {
-        $sensitive = (str_contains($path, 'secret') || str_contains($path, 'user')) ? ' show-sensitive' : '';
+        $normalizedPath = '/'.str_replace(' ', '/', trim($path, '/ '));
+        $sshMenu = '/'.str_replace('/', ' ', ltrim($normalizedPath, '/'));
+        $sensitive = in_array($normalizedPath, ['/ppp/secret', '/ip/hotspot/user'], true) ? ' show-sensitive' : '';
 
-        return $this->singleRead($routerName, "{$path}/print", ltrim($path, '/')." print without-paging terse{$sensitive}", [], true, $bypassCache);
+        $res = $this->singleRead($routerName, "{$normalizedPath}/print", "{$sshMenu} print without-paging terse{$sensitive}", [], true, $bypassCache);
+
+        return array_values(array_filter($res, 'is_array'));
     }
 
     protected function removeByName(string $routerName, string $path, string $name): string

@@ -132,15 +132,8 @@ class SMSSetup extends Component
     {
         if (strlen($value) >= 2) {
             $this->bulkSearchList = CustomersInfo::query()
-                ->where('status', 'active')
-                ->where(function($q) use ($value) {
-                    $q->where('customer_name', 'like', '%' . $value . '%')
-                      ->orWhere('customer_unique_id', 'like', '%' . $value . '%')
-                      ->orWhere('mobile', 'like', '%' . $value . '%')
-                      ->orWhereHas('pppUser', function ($sq) use ($value) {
-                          $sq->where('username', 'like', '%' . $value . '%');
-                      });
-                })
+                ->applySearchStatusFilter('sms_search')
+                ->search($value)
                 ->limit(8)
                 ->get();
         } else {

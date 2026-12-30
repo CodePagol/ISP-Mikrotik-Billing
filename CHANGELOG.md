@@ -4,7 +4,26 @@ All notable changes to the **ISP Mikrotik Billing** project will be documented i
 
 ---
 
-## [v3.0.1] - 2026-12-27
+## [v3.0.2] - 2026-12-30 - Configurable Customer Search Statuses, Server-Side Customer List Performance & Avatar Polish
+
+### 🔍 Configurable Per-Page Customer Search Status Filter
+- **Independent Site Settings Control (`Billing & Invoice`):** Added per-module **Customer Search Status Filter** settings allowing admins to choose different searchable customer statuses (`Active`, `Pending`, `Disabled`, `Free`, `Inactive`, and `Deleted / Archived` for Summary) separately for each search page with global and per-row quick presets.
+- **Supported Search Pages:** Independently configurable for **Payment Collection**, **Pay Edit (`CollectionEdit`)**, **Payment Invoice**, **Customer Summary** (including optional trashed/historical deleted records), and **SMS Customer Search**.
+- **Search Scope & Reseller Isolation Fix:** Wrapped `CustomersInfo::scopeSearch()` `OR` predicates in a grouped query and fixed the address field typo (`input_type_text`) and status badges in the shared customer search dropdown.
+
+### ⚡ Customer List Performance, Filter Reliability & Avatar Polish
+- **True Server-Side Pagination & Fast Joins:** Enabled `serverSide: true`, `deferRender: true`, and `searchDelay: 350` on both Admin and Reseller Customer Lists, replacing `whereHas` subqueries with indexed `LEFT JOIN` queries, precomputed row permissions, single-pass ID encryption, lean JSON payloads, and a single SQL aggregate query for accurate footer **Grand Totals**.
+- **Database Performance Indexes:** Added an idempotent migration indexing `customers_infos` (`status`, `deleted_at`, `customer_name`, `mobile`), `p_p_p_secrets` (`router_name`, `status`, `username`), and `billing_infos` (`paid_amount`, `auto_disable_date`).
+- **Eliminated Tab + Router Switching Bugs:** Aborts stale in-flight AJAX requests with sequence guards, removes redundant `table.clear().draw()` reloads, adds `defaultContent` + flat non-null fields for nullable PPPoE/billing relations, preserves filter bar state across Livewire updates (`wire:ignore`), and prevents duplicate SPA navigation listeners.
+- **Circular Responsive Avatars:** Enforced `1:1` circular aspect ratio (`flex-shrink-0`, `aspect-ratio: 1/1`, `object-fit: cover`, responsive `clamp()` sizing) so customer avatars never stretch or squish on narrow viewports.
+
+### 🛠️ MikroTik Hotspot & UI Polish
+- **Hotspot Manager Profile & SSH Parser Fix:** Fixed `Cannot access offset of type string on string` crash in Hotspot Manager by removing invalid `show-sensitive` flags on `/ip/hotspot/user/profile`, prioritizing RouterOS terse parsing over `Flags:` colon lines, supporting default (`*`) and extended flags, detecting multi-line CLI errors, and guarding non-array items in `MikrotikController::getItems()`.
+- **Error Modal Controls:** Added iframe-aware Close and Reload buttons to the global error layout for cleaner Livewire error recovery.
+
+---
+
+## [v3.0.1] - 2026-12-27 - Security Hardening, Billing Reliability & UI Enhancements
 
 ### 🛡️ Security Hardening & Audit Fixes
 - **Authorization & Access Protection:** Hardened admin and reseller access boundaries across backups, payment callbacks, reseller operations, and collection management (preventing cross-reseller delete access).
@@ -25,7 +44,7 @@ All notable changes to the **ISP Mikrotik Billing** project will be documented i
 
 ---
 
-## [v3.0.0] - 2026-11-14
+## [v3.0.0] - 2026-11-14 - Developer Plugin Architecture, Smart Dual-Engine Updater & UI Responsiveness
 
 ### 🌟 Major Release Highlights
 
@@ -58,7 +77,7 @@ All notable changes to the **ISP Mikrotik Billing** project will be documented i
 
 ---
 
-## [v2.0.0] - 2026-10-01
+## [v2.0.0] - 2026-10-01 - Pay-Bridge Integration, Security Hardening & Bug Fixes
 
 ### 🚀 New Features
 - **Pay-Bridge Payment Gateway Integration:** Integrated modern `codepagol/pay-bridge` payment driver package.

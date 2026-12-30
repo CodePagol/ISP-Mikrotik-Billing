@@ -75,8 +75,9 @@ class PaymentCollection extends Component
     public function updatedCustomerList()
     {
         if ($this->customer_list) {
-            // Fetch customers dynamically based on the search term
+            // Fetch customers dynamically based on the search term and configured search statuses
             $this->customers = $this->resellerScope()
+                ->applySearchStatusFilter('payment_collection')
                 ->search($this->customer_list)
                 ->leftJoin('p_p_p_secrets', 'p_p_p_secrets.id', '=', 'customers_infos.ppp_user_id')
                 ->with('customerAddress')

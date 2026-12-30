@@ -92,7 +92,43 @@ ROS;
         $isCliError->setAccessible(true);
 
         $this->assertTrue($isCliError->invoke($sshService, 'syntax error (line 1 column 36)'));
+        $this->assertTrue($isCliError->invoke($sshService, "ip hotspot user profile print without-paging terse show-sensitive\nexpected end of command (line 1 column 52)"));
         $this->assertFalse($isCliError->invoke($sshService, $sample));
+
+        // Verify Flags: * - default header + default (*) flag rows parse as terse associative arrays (not colon/string)
+        $hotspotProfilesRaw = <<<'ROS'
+Flags: * - default
+ 0 * name="default" idle-timeout=none keepalive-timeout=2m shared-users=1
+ 1   name="5Mbps" rate-limit="5M/5M" shared-users=1
+ROS;
+        $isTerse = $ref->getMethod('isTerseFormat');
+        $isTerse->setAccessible(true);
+        $isColon = $ref->getMethod('isColonFormat');
+        $isColon->setAccessible(true);
+
+        $this->assertTrue($isTerse->invoke($sshService, $hotspotProfilesRaw));
+        $this->assertFalse($isColon->invoke($sshService, $hotspotProfilesRaw));
+
+        $parsedProfiles = $parseTerse->invoke($sshService, $hotspotProfilesRaw);
+        $this->assertCount(2, $parsedProfiles);
+        $this->assertSame('default', $parsedProfiles[0]['name']);
+        $this->assertSame('5Mbps', $parsedProfiles[1]['name']);
+
+        // Verify MikrotikController::getItems does not append show-sensitive for /ip/hotspot/user/profile and strips non-array items
+        $capturedSsh = null;
+        $partialCtrl = $this->partialMock(MikrotikController::class, function ($mock) use (&$capturedSsh) {
+            $mock->shouldReceive('singleRead')
+                ->once()
+                ->andReturnUsing(function (string $r, string $apiCmd, string $sshCmd) use (&$capturedSsh) {
+                    $capturedSsh = $sshCmd;
+
+                    return ['raw-string-error-line', ['name' => 'default']];
+                });
+        });
+
+        $items = $partialCtrl->getItems('Core1', '/ip/hotspot/user/profile');
+        $this->assertSame('/ip hotspot user profile print without-paging terse', $capturedSsh);
+        $this->assertSame([['name' => 'default']], $items);
     }
 
     #[Test]

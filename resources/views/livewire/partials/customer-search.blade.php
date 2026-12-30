@@ -27,8 +27,10 @@
                             @php
                                 $statusClass = match($customer->status) {
                                     'active' => 'bg-success text-light',
+                                    'pending' => 'bg-warning text-dark',
                                     'disable', 'inactive' => 'bg-danger text-light',
                                     'free' => 'bg-info text-light',
+                                    'deleted' => 'bg-dark text-light',
                                     default => 'bg-secondary text-light'
                                 };
                             @endphp
@@ -36,12 +38,13 @@
                         @endif
                     </div>
                     <div class="text-muted small">
-                        {{ $customer->customer_name }} | {{ $customer->mobile }} | 
-                        @foreach ($customer->customerAddress as $address)
-                            {{ $address->input_type_test }},
-                            {{ $address->input_type_dropdown }},
-                            {{ $address->input_type_textarea }}
-                        @endforeach
+                        {{ $customer->customer_name }} | {{ $customer->mobile }}
+                        @if(!empty($customer->customerAddress) && count($customer->customerAddress) > 0)
+                            |
+                            @foreach ($customer->customerAddress as $address)
+                                {{ implode(', ', array_filter([$address->input_type_text ?? null, $address->input_type_dropdown ?? null, $address->input_type_textarea ?? null])) }}
+                            @endforeach
+                        @endif
                     </div>
                 </li>
             @endforeach

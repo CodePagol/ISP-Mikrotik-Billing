@@ -3,6 +3,7 @@
 namespace App\Livewire;
 
 use App\Http\Controllers\MikrotikController;
+use App\Models\CustomersInfo;
 use App\Models\MainSiteData;
 use App\Models\RouterList;
 use Carbon\Carbon;
@@ -122,6 +123,7 @@ class MainSiteSetup extends Component implements HasActions, HasForms
             'disable_check_no' => MainSiteData::getValue('disable_check_no', 0),
             'disable_check_days' => MainSiteData::getValue('disable_check_days', 0),
             'expired_profile_name' => MainSiteData::getValue('expired_profile_name', 'Expired'),
+            'customer_search_statuses' => CustomersInfo::getAllSearchStatusesMap(),
 
             // Security / Secrets
             'site_secret_key' => MainSiteData::getValue('site_secret_key'),
@@ -481,14 +483,37 @@ class MainSiteSetup extends Component implements HasActions, HasForms
             throw $e;
         }
 
-        $this->validate([
+        $rawSearchMap = is_array($this->data['customer_search_statuses'] ?? null)
+            ? $this->data['customer_search_statuses']
+            : [];
+        $normalizedSearchMap = [];
+        $searchRules = [];
+        $searchMessages = [];
+
+        foreach (CustomersInfo::SEARCH_CONTEXTS as $ctx) {
+            $ctxValues = is_array($rawSearchMap[$ctx] ?? null) ? $rawSearchMap[$ctx] : [];
+            $normalizedSearchMap[$ctx] = array_values(array_unique(array_filter(
+                $ctxValues,
+                fn ($v) => is_string($v) && $v !== ''
+            )));
+
+            $validStatuses = implode(',', CustomersInfo::getValidStatusesForContext($ctx));
+            $searchRules["data.customer_search_statuses.{$ctx}"] = 'required|array|min:1';
+            $searchRules["data.customer_search_statuses.{$ctx}.*"] = "string|in:{$validStatuses}";
+            $ctxLabel = ucwords(str_replace('_', ' ', $ctx));
+            $searchMessages["data.customer_search_statuses.{$ctx}.required"] = "Please select at least one status for {$ctxLabel}.";
+            $searchMessages["data.customer_search_statuses.{$ctx}.min"] = "Please select at least one status for {$ctxLabel}.";
+        }
+        $this->data['customer_search_statuses'] = $normalizedSearchMap;
+
+        $this->validate(array_merge([
             'data.site_name'   => 'required|string',
             'data.portal_name' => 'required|string',
             'data.site_locale' => 'required|string|in:en,bn',
             'data.main_site_locale' => 'required|string|in:en,bn',
             'data.site_phone'  => ['nullable', 'string', new ValidPhoneDigits],
             'data.site_whatsapp'  => ['nullable', 'string', new ValidPhoneDigits],
-        ]);
+        ], $searchRules), $searchMessages);
 
         $singleFileFields = $this->getSingleFileUploadFields();
 
@@ -502,7 +527,7 @@ class MainSiteSetup extends Component implements HasActions, HasForms
             'site_email', 'site_phone', 'site_address', 'site_map',
             'site_facebook', 'site_twitter', 'site_instagram', 'site_whatsapp', 'site_linkedin', 'site_youtube', 'site_pinterest',
             'site_currency', 'site_invoice_prefix', 'customer_id_prefix', 'site_invoice_logo', 'site_invoice_color', 'site_invoice_footer', 'site_invoice_notes', 'site_invoice_terms', 'site_invoice_signature',
-            'disable_check_no', 'disable_check_days', 'expired_profile_name',
+            'disable_check_no', 'disable_check_days', 'expired_profile_name', 'customer_search_statuses',
             'site_secret_key', 'site_secret_value', 'site_secret_validity', 'site_secret_url', 'site_secret_email',
             'mysql_binary_path', 'log_server_enabled', 'log_server_routers', 'log_retention_days',
             'hero_title', 'hero_subtitle', 'hero_button_text', 'hero_button_link', 'registration_link',
@@ -575,6 +600,54 @@ class MainSiteSetup extends Component implements HasActions, HasForms
         } catch (\Exception $e) {
             Log::error('MainSiteSetup save failed: '.json_encode($e->getMessage()));
             flash()->error('Save failed: '.$e->getMessage());
+        }
+    }
+
+    public function setCustomerSearchPreset(string $preset, ?string $context = null): void
+    {
+        if (! hasAccess(['Super Admin'], ['site-setup'])) {
+            abort(403, 'Unauthorized action.');
+        }
+
+        if ($context !== null && in_array($context, CustomersInfo::SEARCH_CONTEXTS, true)) {
+            $valid = CustomersInfo::getValidStatusesForContext($context);
+            $contextMap = is_array($this->data['customer_search_statuses'] ?? null)
+                ? $this->data['customer_search_statuses']
+                : CustomersInfo::getAllSearchStatusesMap();
+
+            $contextMap[$context] = match ($preset) {
+                'active_only' => ['active'],
+                'active_disable' => ['active', 'disable'],
+                'active_pending' => ['active', 'pending'],
+                'all' => $valid,
+                default => $valid,
+            };
+
+            $this->data['customer_search_statuses'] = $contextMap;
+
+            return;
+        }
+
+        $globalPresets = [
+            'recommended' => [
+                'payment_collection' => ['active', 'disable'],
+                'collection_edit' => ['active', 'disable'],
+                'payment_invoice' => ['active', 'disable', 'free'],
+                'customer_summary' => CustomersInfo::SEARCHABLE_STATUSES,
+                'sms_search' => ['active'],
+            ],
+            'active_only' => array_fill_keys(CustomersInfo::SEARCH_CONTEXTS, ['active']),
+            'all' => [
+                'payment_collection' => CustomersInfo::LIVE_SEARCHABLE_STATUSES,
+                'collection_edit' => CustomersInfo::LIVE_SEARCHABLE_STATUSES,
+                'payment_invoice' => CustomersInfo::LIVE_SEARCHABLE_STATUSES,
+                'customer_summary' => CustomersInfo::SEARCHABLE_STATUSES,
+                'sms_search' => CustomersInfo::LIVE_SEARCHABLE_STATUSES,
+            ],
+        ];
+
+        if (isset($globalPresets[$preset])) {
+            $this->data['customer_search_statuses'] = $globalPresets[$preset];
         }
     }
 

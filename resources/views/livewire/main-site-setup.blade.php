@@ -265,6 +265,12 @@
                     'data.site_invoice_terms',
                     'data.site_invoice_logo',
                     'data.site_invoice_signature',
+                    'data.customer_search_statuses',
+                    'data.customer_search_statuses.payment_collection',
+                    'data.customer_search_statuses.collection_edit',
+                    'data.customer_search_statuses.payment_invoice',
+                    'data.customer_search_statuses.customer_summary',
+                    'data.customer_search_statuses.sms_search',
                 ],
                 'payment' => [],
                 'security' => [
@@ -484,13 +490,13 @@
 
                             {{-- ── CATEGORY 2: BILLING & COMMERCE ── --}}
                             <div class="nav-category-header mt-2"
-                                x-show="!searchQuery || 'billing invoice payment gateway bkash nagad sslcommerz'.includes(searchQuery.toLowerCase())">
+                                x-show="!searchQuery || 'billing invoice payment gateway bkash nagad sslcommerz search customer status pending active'.includes(searchQuery.toLowerCase())">
                                 <i class="bi bi-cash-stack text-success"></i> {{ __('Billing & Finance') }}
                             </div>
 
                             <button
                                 class="nav-link modern-nav-pill text-start py-2 px-2.5 d-flex align-items-center gap-2 w-100"
-                                x-show="!searchQuery || 'billing invoice prefix terms footer currency'.includes(searchQuery.toLowerCase())"
+                                x-show="!searchQuery || 'billing invoice prefix terms footer currency search customer status pending active'.includes(searchQuery.toLowerCase())"
                                 :class="activeTab === 'billing' ? 'active' : 'text-body'"
                                 @click="activeTab = 'billing'" type="button">
                                 <span class="p-1.5 rounded-3 d-inline-flex align-items-center justify-content-center"
@@ -1156,6 +1162,148 @@
                                             wire:model="data.expired_profile_name">
                                         <small
                                             class="text-muted">{{ __('Mikrotik redirection profile for expired users.') }}</small>
+                                    </div>
+                                </div>
+
+                                <h5 class="form-section-title text-primary fw-bold mt-5"><i
+                                        class="bi bi-funnel-fill me-2"></i>{{ __('Customer Search Status Filter') }}
+                                </h5>
+                                <div class="card border rounded-4 shadow-none bg-light bg-opacity-50 p-3">
+                                    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+                                        <div>
+                                            <div class="fw-semibold small text-body-emphasis">
+                                                {{ __('Configure Searchable Statuses Separately Per Module') }}
+                                            </div>
+                                            <small class="text-muted d-block">
+                                                {{ __('Select independently which customer statuses appear when searching in each page. Changes apply immediately after saving.') }}
+                                            </small>
+                                        </div>
+                                        <div class="d-flex flex-wrap gap-1">
+                                            <button type="button" wire:click="setCustomerSearchPreset('recommended')"
+                                                class="btn btn-outline-primary btn-sm rounded-pill px-2.5 py-0.5"
+                                                style="font-size: 0.72rem;">
+                                                <i class="bi bi-stars me-1"></i>{{ __('Recommended') }}
+                                            </button>
+                                            <button type="button" wire:click="setCustomerSearchPreset('active_only')"
+                                                class="btn btn-outline-success btn-sm rounded-pill px-2.5 py-0.5"
+                                                style="font-size: 0.72rem;">
+                                                {{ __('Only Active (All)') }}
+                                            </button>
+                                            <button type="button" wire:click="setCustomerSearchPreset('all')"
+                                                class="btn btn-outline-secondary btn-sm rounded-pill px-2.5 py-0.5"
+                                                style="font-size: 0.72rem;">
+                                                {{ __('Select All') }}
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    @php
+                                        $searchContextConfigs = [
+                                            'payment_collection' => [
+                                                'title' => __('Payment Collection'),
+                                                'desc' => __('Bill collection customer search'),
+                                                'icon' => 'bi-cash-coin text-success',
+                                                'statuses' => ['active', 'pending', 'disable', 'free', 'inactive'],
+                                            ],
+                                            'collection_edit' => [
+                                                'title' => __('Pay Edit (Collection Edit)'),
+                                                'desc' => __('Edit / delete collected payments search'),
+                                                'icon' => 'bi-pencil-square text-primary',
+                                                'statuses' => ['active', 'pending', 'disable', 'free', 'inactive'],
+                                            ],
+                                            'payment_invoice' => [
+                                                'title' => __('Payment Invoice'),
+                                                'desc' => __('Print / view customer invoice search'),
+                                                'icon' => 'bi-receipt text-info',
+                                                'statuses' => ['active', 'pending', 'disable', 'free', 'inactive'],
+                                            ],
+                                            'customer_summary' => [
+                                                'title' => __('Customer Summary'),
+                                                'desc' => __('Full billing & history lookup (supports archived/deleted)'),
+                                                'icon' => 'bi-person-lines-fill text-warning',
+                                                'statuses' => ['active', 'pending', 'disable', 'free', 'inactive', 'deleted'],
+                                            ],
+                                            'sms_search' => [
+                                                'title' => __('SMS Customer Search'),
+                                                'desc' => __('Manual recipient picker in SMS Setup'),
+                                                'icon' => 'bi-chat-dots text-secondary',
+                                                'statuses' => ['active', 'pending', 'disable', 'free', 'inactive'],
+                                            ],
+                                        ];
+
+                                        $searchStatusBadges = [
+                                            'active' => ['label' => __('Active'), 'badge' => 'bg-success text-white'],
+                                            'pending' => ['label' => __('Pending'), 'badge' => 'bg-warning text-dark'],
+                                            'disable' => ['label' => __('Disabled'), 'badge' => 'bg-danger text-white'],
+                                            'free' => ['label' => __('Free'), 'badge' => 'bg-info text-dark'],
+                                            'inactive' => ['label' => __('Inactive'), 'badge' => 'bg-secondary text-white'],
+                                            'deleted' => ['label' => __('Deleted'), 'badge' => 'bg-dark text-white'],
+                                        ];
+                                    @endphp
+
+                                    <div class="d-flex flex-column gap-2.5">
+                                        @foreach ($searchContextConfigs as $contextKey => $ctxMeta)
+                                            <div class="border rounded-3 bg-body p-3">
+                                                <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2 pb-2 border-bottom">
+                                                    <div class="d-flex align-items-center gap-2 min-w-0">
+                                                        <i class="bi {{ $ctxMeta['icon'] }} fs-6"></i>
+                                                        <div>
+                                                            <div class="fw-bold small text-body-emphasis">{{ $ctxMeta['title'] }}</div>
+                                                            <div class="text-muted" style="font-size: 0.72rem;">{{ $ctxMeta['desc'] }}</div>
+                                                        </div>
+                                                    </div>
+                                                    <div class="d-flex flex-wrap gap-1">
+                                                        <button type="button"
+                                                            wire:click="setCustomerSearchPreset('active_only', '{{ $contextKey }}')"
+                                                            class="btn btn-outline-success btn-sm rounded-pill px-2 py-0"
+                                                            style="font-size: 0.68rem;">
+                                                            {{ __('Only Active') }}
+                                                        </button>
+                                                        <button type="button"
+                                                            wire:click="setCustomerSearchPreset('active_disable', '{{ $contextKey }}')"
+                                                            class="btn btn-outline-primary btn-sm rounded-pill px-2 py-0"
+                                                            style="font-size: 0.68rem;">
+                                                            {{ __('Active + Disabled') }}
+                                                        </button>
+                                                        <button type="button"
+                                                            wire:click="setCustomerSearchPreset('active_pending', '{{ $contextKey }}')"
+                                                            class="btn btn-outline-warning btn-sm rounded-pill px-2 py-0"
+                                                            style="font-size: 0.68rem;">
+                                                            {{ __('Active + Pending') }}
+                                                        </button>
+                                                        <button type="button"
+                                                            wire:click="setCustomerSearchPreset('all', '{{ $contextKey }}')"
+                                                            class="btn btn-outline-secondary btn-sm rounded-pill px-2 py-0"
+                                                            style="font-size: 0.68rem;">
+                                                            {{ __('All') }}
+                                                        </button>
+                                                    </div>
+                                                </div>
+
+                                                <div class="d-flex flex-wrap gap-2">
+                                                    @foreach ($ctxMeta['statuses'] as $statusKey)
+                                                        @php $sMeta = $searchStatusBadges[$statusKey]; @endphp
+                                                        <label for="search_{{ $contextKey }}_{{ $statusKey }}"
+                                                            class="d-inline-flex align-items-center gap-2 px-2.5 py-1.5 border rounded-pill bg-light bg-opacity-50"
+                                                            style="cursor: pointer; user-select: none;">
+                                                            <input class="form-check-input mt-0 cursor-pointer"
+                                                                type="checkbox"
+                                                                id="search_{{ $contextKey }}_{{ $statusKey }}"
+                                                                value="{{ $statusKey }}"
+                                                                wire:model="data.customer_search_statuses.{{ $contextKey }}">
+                                                            <span class="badge {{ $sMeta['badge'] }} rounded-pill"
+                                                                style="font-size: 0.68rem;">{{ $sMeta['label'] }}</span>
+                                                        </label>
+                                                    @endforeach
+                                                </div>
+
+                                                @error("data.customer_search_statuses.{$contextKey}")
+                                                    <div class="text-danger small mt-2 fw-semibold">
+                                                        <i class="bi bi-exclamation-circle me-1"></i>{{ $message }}
+                                                    </div>
+                                                @enderror
+                                            </div>
+                                        @endforeach
                                     </div>
                                 </div>
 

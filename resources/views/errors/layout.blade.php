@@ -67,19 +67,44 @@
             margin-top: 0.5rem;
         }
 
+        .actions {
+            margin-top: 2rem;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75rem;
+            justify-content: center;
+            align-items: center;
+        }
+
         .back-link {
             display: inline-block;
-            margin-top: 2rem;
-            padding: 0.7rem 2rem;
+            padding: 0.7rem 1.75rem;
             background: linear-gradient(90deg, #f59e0b, #d97706);
             color: #1a1a2e;
             font-weight: 700;
             font-size: 0.95rem;
             border-radius: 999px;
             text-decoration: none;
+            border: none;
+            cursor: pointer;
             transition: opacity 0.2s;
         }
 
+        .btn-secondary {
+            display: inline-block;
+            padding: 0.7rem 1.75rem;
+            background: rgba(255, 255, 255, 0.12);
+            border: 1px solid rgba(255, 255, 255, 0.28);
+            color: #ffffff;
+            font-weight: 700;
+            font-size: 0.95rem;
+            border-radius: 999px;
+            text-decoration: none;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+
+        .btn-secondary:hover { background: rgba(255, 255, 255, 0.22); }
         .back-link:hover { opacity: 0.85; }
     </style>
 </head>
@@ -89,7 +114,49 @@
         <div class="badge">@yield('code', '500') – @yield('title', 'Error')</div>
         <h1>@yield('heading', 'Something went wrong')</h1>
         <p class="message">@yield('message', 'An unexpected error occurred. Please try again or contact support.')</p>
-        <a href="/" class="back-link">← Go Back Home</a>
+        <div class="actions">
+            <button type="button" id="closeModalBtn" class="back-link" style="display: none;">✕ Close</button>
+            <button type="button" id="reloadPageBtn" class="btn-secondary" style="display: none;" onclick="window.top.location.reload()">↻ Reload Page</button>
+            <a href="/" target="_top" class="back-link" id="homeLink">← Go Back Home</a>
+        </div>
     </div>
+
+    <script>
+        (function () {
+            const inIframe = window.self !== window.top;
+            const closeBtn = document.getElementById('closeModalBtn');
+            const reloadBtn = document.getElementById('reloadPageBtn');
+            const homeLink = document.getElementById('homeLink');
+
+            if (inIframe && closeBtn) {
+                closeBtn.style.display = 'inline-block';
+                if (homeLink) {
+                    homeLink.className = 'btn-secondary';
+                }
+                closeBtn.addEventListener('click', function () {
+                    try {
+                        const parentDoc = window.parent.document;
+                        const modal = parentDoc.getElementById('livewire-error');
+                        if (modal) {
+                            modal.remove();
+                            if (parentDoc.body) {
+                                parentDoc.body.style.overflow = '';
+                            }
+                            return;
+                        }
+                        if (window.frameElement && window.frameElement.parentElement) {
+                            window.frameElement.parentElement.remove();
+                            return;
+                        }
+                    } catch (e) {}
+                    try {
+                        window.parent.document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+                    } catch (e) {}
+                });
+            } else if (reloadBtn) {
+                reloadBtn.style.display = 'inline-block';
+            }
+        })();
+    </script>
 </body>
 </html>

@@ -99,12 +99,12 @@ class MikrotikSSHService
             throw new \RuntimeException('MikroTik SSH Error: '.$output);
         }
 
-        if ($this->isColonFormat($output)) {
-            return $this->parseColonFormat($output);
-        }
-
         if ($this->isTerseFormat($output)) {
             return $this->parseTerseFormat($output);
+        }
+
+        if ($this->isColonFormat($output)) {
+            return $this->parseColonFormat($output);
         }
 
         return $this->parseListFormat($output);
@@ -115,36 +115,53 @@ class MikrotikSSHService
      */
     protected function isCliErrorOutput(string $output): bool
     {
-        // Multi-line data output in colon or terse format is valid data unless it is strictly an error message
-        if ($this->isColonFormat($output) || $this->isTerseFormat($output)) {
+        // Multi-line data output in terse or colon format is valid data unless it is strictly an error message
+        if ($this->isTerseFormat($output) || $this->isColonFormat($output)) {
             return false;
         }
 
-        $firstLine = strtolower(trim(strtok($output, "\r\n") ?: ''));
-        foreach ([
-            'syntax error',
-            'bad command name',
-            'expected end of command',
-            'no such item',
-            'failure:',
-            'input does not match',
-            'ambiguous argument',
-            'not enough permissions',
-            'script error:',
-        ] as $prefix) {
-            if (str_starts_with($firstLine, $prefix)) {
+        $lines = array_values(array_filter(array_map('trim', preg_split('/\r\n|\r|\n/', $output))));
+        foreach ($lines as $rawLine) {
+            $lowerLine = strtolower($rawLine);
+            foreach ([
+                'syntax error',
+                'bad command name',
+                'expected end of command',
+                'no such item',
+                'failure:',
+                'input does not match',
+                'ambiguous argument',
+                'not enough permissions',
+                'script error:',
+            ] as $prefix) {
+                if (str_starts_with($lowerLine, $prefix)) {
+                    return true;
+                }
+            }
+
+            if (preg_match('/(?:syntax error|expected end of command|bad command name)\s*\(line\s+\d+/i', $lowerLine)) {
                 return true;
             }
         }
 
-        return (bool) preg_match('/(?:syntax error|expected end of command)\s*\(line\s+\d+/i', $firstLine);
+        return false;
     }
 
     // ─── Format Detectors ─────────────────────────────────────────────────────
 
     protected function isColonFormat(string $output): bool
     {
-        return (bool) preg_match('/^\s*[a-zA-Z][a-zA-Z0-9\-]*:\s*.+$/m', $output);
+        foreach (preg_split('/\r\n|\r|\n/', $output) as $rawLine) {
+            $line = trim($rawLine);
+            if ($line === '' || preg_match('/^(?:Flags|Columns|failure|error):/i', $line)) {
+                continue;
+            }
+            if (preg_match('/^[a-zA-Z][a-zA-Z0-9\-]*:\s*.+$/', $line)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     protected function isTerseFormat(string $output): bool
@@ -247,11 +264,11 @@ class MikrotikSSHService
 
         foreach (preg_split('/\r\n|\r|\n/', trim($output)) as $rawLine) {
             $line = trim($rawLine);
-            if ($line === '') {
+            if ($line === '' || preg_match('/^(?:Flags|Columns):/i', $line)) {
                 continue;
             }
 
-            if (preg_match('/^(\d+)\s+([XDRSI\s]*?)(?=;;;|\S+=|$)/', $line, $m)) {
+            if (preg_match('/^(\d+)\s+([A-Z*\s]*?)(?=;;;|\S+=|$)/', $line, $m)) {
                 $index = $m[1];
                 $flags = preg_replace('/\s+/', '', $m[2] ?? '');
                 $isDisabled = str_contains($flags, 'X');
